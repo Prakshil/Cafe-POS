@@ -77,9 +77,12 @@ class PaymentService {
       if (order.payment.status === 'PAID') {
         throw conflict('This order has already been paid', 'ALREADY_PAID');
       }
-      // Retry/refresh of the same pending payment — hand back the same intent.
-      if (order.payment.status === 'PENDING') return order.payment;
-      // FAILED / REFUNDED: fall through and reset the existing intent below.
+      // Retry/refresh of the same pending intent — hand back the same row.
+      if (order.payment.status === 'PENDING' && order.payment.method === method) {
+        return order.payment;
+      }
+      // PENDING for a different method (e.g. an abandoned UPI intent) or
+      // FAILED / REFUNDED: fall through and re-arm the row below.
     }
 
     assertOrderPayable(order);
@@ -111,9 +114,12 @@ class PaymentService {
         if (existing.status === 'PAID') {
           throw conflict('This order has already been paid', 'ALREADY_PAID');
         }
-        if (existing.status === 'PENDING') return existing;
+        if (existing.status === 'PENDING' && existing.method === method) {
+          return existing;
+        }
 
-        // Re-arm a failed/refunded attempt so the cashier can collect it.
+        // Re-arm a failed/refunded attempt, or switch an abandoned pending
+        // intent to the requested method, so the cashier can collect it.
         const reset = await tx.payment.update({
           where: { orderId },
           data: {

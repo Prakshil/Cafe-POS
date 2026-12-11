@@ -210,6 +210,12 @@ router.patch(
     const orderId = param(req.params.id);
     const newStatus = parseInput(orderStatusSchema, req.body?.status, 'INVALID_STATUS');
 
+    // Payment states belong to the payment service so a Payment row always
+    // exists (with its amount, method and tender). Reject direct writes to them.
+    if (newStatus === 'PAYMENT_PENDING' || newStatus === 'PAID') {
+      throw conflict('Use the payments API to move an order into a payment state', 'PAYMENT_STATE_MANAGED');
+    }
+
     const order = await findAccessibleOrder(req, orderId);
 
     const validTransitions = ORDER_STATUS_TRANSITIONS[order.status];
