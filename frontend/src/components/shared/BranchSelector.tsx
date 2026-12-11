@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { ChevronDown, MapPin } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useBranchStore } from '../../store/useBranchStore';
+import api from '../../lib/api';
 import { motion, AnimatePresence } from 'framer-motion';
 
 export default function BranchSelector() {
@@ -10,15 +11,31 @@ export default function BranchSelector() {
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // For non-admin users, populate branches from user payload
+  // Admins can access every branch. When they open a non-admin console without
+  // having visited the admin console first, load the full branch list so their
+  // actions target a concrete branch instead of failing with BRANCH_REQUIRED.
   useEffect(() => {
-    if (user && user.role !== 'ADMIN' && user.branches && user.branches.length > 0) {
+    if (!user) return;
+    if (user.role === 'ADMIN') {
+      if (availableBranches.length > 0) return;
+      let cancelled = false;
+      api.get('/branches')
+        .then(({ data }) => {
+          if (cancelled || !Array.isArray(data)) return;
+          setAvailableBranches(data);
+          if (!selectedBranchId && data.length > 0) setSelectedBranchId(data[0].id);
+        })
+        .catch(() => {});
+      return () => { cancelled = true; };
+    }
+    // For non-admin users, populate branches from the login payload.
+    if (user.branches && user.branches.length > 0) {
       setAvailableBranches(user.branches);
       if (!selectedBranchId || !user.branches.find(b => b.id === selectedBranchId)) {
         setSelectedBranchId(user.branches[0].id);
       }
     }
-  }, [user, setAvailableBranches, selectedBranchId, setSelectedBranchId]);
+  }, [user, availableBranches.length, setAvailableBranches, selectedBranchId, setSelectedBranchId]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
