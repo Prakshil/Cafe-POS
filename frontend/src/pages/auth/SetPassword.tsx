@@ -44,7 +44,7 @@ export default function SetPassword() {
     e.preventDefault();
     setError('');
     if (password !== confirmPassword) { setError('Passwords do not match'); return; }
-    if (password.length < 6) { setError('Password must be at least 6 characters'); return; }
+    if (password.length < 8) { setError('Password must be at least 8 characters'); return; }
     setLoading(true);
     try {
       await api.post('/auth/set-password', { token, password, confirmPassword });
@@ -160,7 +160,7 @@ export default function SetPassword() {
                 <Input
                   label="New Password"
                   type="password"
-                  placeholder="At least 6 characters"
+                  placeholder="At least 8 characters"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   icon={<Lock className="w-3.5 h-3.5" />}

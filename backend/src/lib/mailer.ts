@@ -1,27 +1,32 @@
 import nodemailer from 'nodemailer';
 
+function getSmtpConfig() {
+  const host = process.env.SMTP_HOST?.trim();
+  const port = Number(process.env.SMTP_PORT) || 587;
+  const user = process.env.SMTP_USER?.trim();
+  const pass = (process.env.SMTP_PASS || process.env.SMTP_KEY)?.trim();
+  return { host, port, user, pass };
+}
+
 function createTransporter() {
-  if (process.env.SMTP_HOST && process.env.SMTP_USER) {
-    const isGmail = process.env.SMTP_HOST.includes('gmail');
-    
+  const { host, port, user, pass } = getSmtpConfig();
+
+  if (host && user && pass) {
+    const isGmail = host.includes('gmail');
+
     if (isGmail) {
       return nodemailer.createTransport({
         service: 'gmail',
-        auth: {
-          user: process.env.SMTP_USER,
-          pass: process.env.SMTP_PASS,
-        },
+        auth: { user, pass },
       });
     }
 
     return nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
-      port: Number(process.env.SMTP_PORT) || 587,
-      secure: false, // true for 465, false for other ports
-      auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS,
-      },
+      host,
+      port,
+      secure: port === 465, // true for 465 (SMTPS), false for 587 (STARTTLS)
+      requireTLS: port === 587,
+      auth: { user, pass },
     });
   }
   return null;
@@ -34,6 +39,24 @@ function getTransporter() {
     transporter = createTransporter();
   }
   return transporter;
+}
+
+export async function verifyMailer(): Promise<boolean> {
+  const mailer = getTransporter();
+  if (!mailer) {
+    console.log('📧 SMTP not configured — emails will be logged to console');
+    return false;
+  }
+
+  const { host, port } = getSmtpConfig();
+  try {
+    await mailer.verify();
+    console.log(`📧 SMTP ready (${host}:${port})`);
+    return true;
+  } catch (error) {
+    console.error(`⚠️ SMTP verification failed (${host}:${port}):`, error);
+    return false;
+  }
 }
 
 export async function sendMail(options: {

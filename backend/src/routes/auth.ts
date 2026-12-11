@@ -4,67 +4,96 @@ import prisma from '../lib/prisma.js';
 import { signAccess, signRefresh, verifyRefreshToken, verifyInviteToken } from '../lib/jwt.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { REFRESH_COOKIE_NAME, REFRESH_COOKIE_OPTIONS } from '../lib/constants.js';
+import { rateLimit } from '../middleware/rateLimit.js';
+import { asyncHandler, AppError, unauthorized, badRequest, forbidden, notFound } from '../lib/errors.js';
 import '../types/index.js';
 
 const router = Router();
 
+const MIN_PASSWORD_LENGTH = 8;
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyPrefix: 'auth:login',
+  message: 'Too many login attempts. Please wait a few minutes and try again.',
+  key: (req) => (typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : undefined),
+});
+
+const setPasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  keyPrefix: 'auth:set-password',
+  message: 'Too many attempts. Please try again later.',
+});
+
+/** Shape returned to the client on login/refresh — includes branch access. */
+function toAuthUser(user: {
+  id: string;
+  email: string;
+  name: string | null;
+  role: string;
+  status: string;
+  branches: { id: string; name: string }[];
+}) {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+    status: user.status,
+    branches: user.branches,
+  };
+}
+
 // POST /api/auth/login
-router.post('/login', async (req: Request, res: Response) => {
-  try {
-    const { email, password } = req.body;
+router.post(
+  '/login',
+  loginLimiter,
+  asyncHandler(async (req: Request, res: Response) => {
+    const { email, password } = req.body ?? {};
     const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     const normalizedPassword = typeof password === 'string' ? password : '';
 
     if (!normalizedEmail || !normalizedPassword) {
-      res.status(400).json({ error: 'Email and password are required' });
-      return;
+      throw badRequest('Email and password are required', 'CREDENTIALS_REQUIRED');
     }
 
     const user = await prisma.user.findFirst({
-      where: {
-        email: {
-          equals: normalizedEmail,
-          mode: 'insensitive',
-        },
-      },
+      where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+      include: { branches: { select: { id: true, name: true } } },
     });
 
     if (!user) {
       const totalUsers = await prisma.user.count();
       if (totalUsers === 0) {
-        res.status(401).json({
-          error:
-            'No users are set up yet. Run `npm run db:seed-users` in backend, then log in with admin@cafepos.local / Admin@123.',
-          code: 'NO_USERS_SEEDED',
-        });
-        return;
+        throw new AppError(
+          401,
+          'No users are set up yet. Run `npm run db:seed-users` in backend, then log in with admin@cafepos.local / Admin@123.',
+          'NO_USERS_SEEDED',
+        );
       }
-
-      res.status(401).json({ error: 'Invalid credentials' });
-      return;
+      throw unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
     }
 
     if (!user.password) {
-      res.status(403).json({
-        error: 'Password not set for this account. Use the invite link to set your password.',
-      });
-      return;
+      throw forbidden(
+        'Password not set for this account. Use the invite link to set your password.',
+        'PASSWORD_NOT_SET',
+      );
     }
 
     if (user.status === 'DISABLED') {
-      res.status(403).json({ error: 'Account is disabled' });
-      return;
+      throw forbidden('Account is disabled', 'ACCOUNT_DISABLED');
     }
 
     if (!user.emailVerified) {
-      res.status(403).json({ error: 'Please verify your email first' });
-      return;
+      throw forbidden('Please verify your email first', 'EMAIL_NOT_VERIFIED');
     }
 
     const validPassword = await bcrypt.compare(normalizedPassword, user.password);
     if (!validPassword) {
-      res.status(401).json({ error: 'Invalid credentials' });
-      return;
+      throw unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
     }
 
     const tokenPayload = { userId: user.id, role: user.role, email: user.email };
@@ -75,35 +104,10 @@ router.post('/login', async (req: Request, res: Response) => {
 
     res.json({
       accessToken,
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        role: user.role,
-        status: user.status,
-      },
+      user: toAuthUser(user),
     });
-  } catch (error: unknown) {
-    console.error('Login error:', error);
-    const err = error as { code?: string; message?: string };
-    if (err?.code === 'P2022') {
-      res.status(503).json({
-        error:
-          'Database schema mismatch (missing or extra columns). Run `npx prisma migrate deploy` in backend, or align your DB with prisma/schema.prisma.',
-        code: 'DB_SCHEMA_MISMATCH',
-      });
-      return;
-    }
-    const body: { error: string; details?: string; code?: string } = {
-      error: 'Internal server error',
-    };
-    if (process.env.NODE_ENV === 'development' && err?.message) {
-      body.details = err.message;
-      if (err.code) body.code = err.code;
-    }
-    res.status(500).json(body);
-  }
-});
+  }),
+);
 
 // POST /api/auth/logout
 router.post('/logout', (_req: Request, res: Response) => {
@@ -112,23 +116,31 @@ router.post('/logout', (_req: Request, res: Response) => {
 });
 
 // POST /api/auth/refresh
-router.post('/refresh', async (req: Request, res: Response) => {
-  try {
+router.post(
+  '/refresh',
+  asyncHandler(async (req: Request, res: Response) => {
     const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
 
     if (!refreshToken) {
-      res.status(401).json({ error: 'No refresh token' });
-      return;
+      throw unauthorized('No refresh token', 'NO_REFRESH_TOKEN');
     }
 
-    const payload = verifyRefreshToken(refreshToken);
+    let payload;
+    try {
+      payload = verifyRefreshToken(refreshToken);
+    } catch {
+      res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/auth' });
+      throw unauthorized('Invalid refresh token', 'INVALID_REFRESH_TOKEN');
+    }
 
-    // Verify user still exists and is active
-    const user = await prisma.user.findUnique({ where: { id: payload.userId } });
+    const user = await prisma.user.findUnique({
+      where: { id: payload.userId },
+      include: { branches: { select: { id: true, name: true } } },
+    });
+
     if (!user || user.status === 'DISABLED') {
       res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/auth' });
-      res.status(401).json({ error: 'User not found or disabled' });
-      return;
+      throw unauthorized('User not found or disabled', 'INVALID_REFRESH_TOKEN');
     }
 
     const tokenPayload = { userId: user.id, role: user.role, email: user.email };
@@ -139,51 +151,55 @@ router.post('/refresh', async (req: Request, res: Response) => {
 
     res.json({
       accessToken: newAccessToken,
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        role: user.role,
-        status: user.status,
-      },
+      user: toAuthUser(user),
     });
-  } catch (error: any) {
-    res.clearCookie(REFRESH_COOKIE_NAME, { path: '/api/auth' });
-    res.status(401).json({ error: 'Invalid refresh token' });
-  }
-});
+  }),
+);
 
 // POST /api/auth/set-password
-router.post('/set-password', async (req: Request, res: Response) => {
-  try {
-    const { token, password, confirmPassword } = req.body;
+router.post(
+  '/set-password',
+  setPasswordLimiter,
+  asyncHandler(async (req: Request, res: Response) => {
+    const { token, password, confirmPassword } = req.body ?? {};
 
     if (!token || !password || !confirmPassword) {
-      res.status(400).json({ error: 'All fields are required' });
-      return;
+      throw badRequest('All fields are required', 'FIELDS_REQUIRED');
+    }
+
+    if (typeof password !== 'string' || typeof confirmPassword !== 'string') {
+      throw badRequest('Password fields must be text', 'VALIDATION_ERROR');
     }
 
     if (password !== confirmPassword) {
-      res.status(400).json({ error: 'Passwords do not match' });
-      return;
+      throw badRequest('Passwords do not match', 'PASSWORD_MISMATCH');
     }
 
-    if (password.length < 6) {
-      res.status(400).json({ error: 'Password must be at least 6 characters' });
-      return;
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      throw badRequest(
+        `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
+        'PASSWORD_TOO_SHORT',
+      );
     }
 
-    const decoded = verifyInviteToken(token);
+    let decoded;
+    try {
+      decoded = verifyInviteToken(token);
+    } catch (error) {
+      if ((error as Error).name === 'TokenExpiredError') {
+        throw badRequest('Invite link has expired. Please request a new one.', 'TOKEN_EXPIRED');
+      }
+      throw badRequest('Invalid or expired token', 'INVALID_TOKEN');
+    }
 
     const user = await prisma.user.findUnique({ where: { email: decoded.email } });
     if (!user) {
-      res.status(404).json({ error: 'User not found' });
-      return;
+      throw notFound('User not found', 'USER_NOT_FOUND');
     }
 
-    if (user.verifyToken !== token) {
-      res.status(400).json({ error: 'Invalid or expired token' });
-      return;
+    // Reject replayed/rotated invite links.
+    if (!user.verifyToken || user.verifyToken !== token) {
+      throw badRequest('Invalid or expired token', 'INVALID_TOKEN');
     }
 
     const hashedPassword = await bcrypt.hash(password, 12);
@@ -199,46 +215,54 @@ router.post('/set-password', async (req: Request, res: Response) => {
     });
 
     res.json({ message: 'Password set successfully. You can now log in.' });
-  } catch (error: any) {
-    if (error.name === 'TokenExpiredError') {
-      res.status(400).json({ error: 'Invite link has expired. Please request a new one.' });
-      return;
-    }
-    console.error('Set password error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 // GET /api/auth/verify-email
-router.get('/verify-email', async (req: Request, res: Response) => {
-  try {
+router.get(
+  '/verify-email',
+  asyncHandler(async (req: Request, res: Response) => {
     const { token } = req.query;
 
     if (!token || typeof token !== 'string') {
-      res.status(400).json({ error: 'Token is required' });
-      return;
+      throw badRequest('Token is required', 'TOKEN_REQUIRED');
     }
 
-    const decoded = verifyInviteToken(token);
+    let decoded;
+    try {
+      decoded = verifyInviteToken(token);
+    } catch {
+      throw badRequest('Invalid or expired token', 'INVALID_TOKEN');
+    }
+
+    const user = await prisma.user.findUnique({ where: { email: decoded.email } });
+    if (!user) {
+      throw notFound('User not found', 'USER_NOT_FOUND');
+    }
+
+    // Only the token currently on the account may verify the email.
+    if (!user.verifyToken || user.verifyToken !== token) {
+      throw badRequest('Invalid or expired token', 'INVALID_TOKEN');
+    }
 
     await prisma.user.update({
       where: { email: decoded.email },
       data: {
         emailVerified: true,
-        status: 'ACTIVE',
+        status: user.status === 'DISABLED' ? 'DISABLED' : 'ACTIVE',
         verifyToken: null,
       },
     });
 
     res.json({ message: 'Email verified successfully' });
-  } catch (error) {
-    res.status(400).json({ error: 'Invalid or expired token' });
-  }
-});
+  }),
+);
 
 // GET /api/auth/me
-router.get('/me', authenticate, async (req: Request, res: Response) => {
-  try {
+router.get(
+  '/me',
+  authenticate,
+  asyncHandler(async (req: Request, res: Response) => {
     const user = await prisma.user.findUnique({
       where: { id: req.user!.userId },
       select: {
@@ -253,15 +277,11 @@ router.get('/me', authenticate, async (req: Request, res: Response) => {
     });
 
     if (!user) {
-      res.status(404).json({ error: 'User not found' });
-      return;
+      throw notFound('User not found', 'USER_NOT_FOUND');
     }
 
     res.json(user);
-  } catch (error) {
-    console.error('Me error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 export default router;
