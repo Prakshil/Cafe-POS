@@ -1,10 +1,13 @@
-// @ts-nocheck
-import { Router, Request, Response } from 'express';
+import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
 import prisma from '../lib/prisma.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorize } from '../middleware/authorize.js';
 import { signInviteToken } from '../lib/jwt.js';
 import { sendInviteEmail } from '../services/email.service.js';
+import { AppError, asyncHandler, badRequest, conflict, notFound } from '../lib/errors.js';
+import { emailSchema, idSchema, parseInput } from '../lib/validation.js';
+import type { Prisma } from '../../prisma/generated/prisma/client.js';
 import '../types/index.js';
 
 const router = Router();
@@ -12,271 +15,264 @@ const router = Router();
 router.use(authenticate);
 router.use(authorize('ADMIN'));
 
-// GET /api/admin/staff — List staff, optional branch filter
-router.get('/staff', async (req: Request, res: Response) => {
-  try {
-    const { branchId } = req.query;
-    const where: any = {};
+const roleSchema = z.enum(['WAITER', 'KITCHEN', 'CASHIER', 'ADMIN']);
 
-    if (branchId) {
-      where.branches = { some: { id: branchId } };
-    }
+const staffQuerySchema = z.object({
+  branchId: idSchema.optional(),
+});
+
+const inviteSchema = z.object({
+  email: emailSchema,
+  role: roleSchema,
+  name: z.string().trim().max(120).optional(),
+  branchIds: z.array(idSchema).max(50).optional(),
+});
+
+const roleUpdateSchema = z.object({ role: roleSchema });
+
+const branchesUpdateSchema = z.object({ branchIds: z.array(idSchema).max(50) });
+
+const staffSelect = {
+  id: true,
+  email: true,
+  name: true,
+  role: true,
+  status: true,
+  emailVerified: true,
+  createdAt: true,
+  branches: { select: { id: true, name: true } },
+} satisfies Prisma.UserSelect;
+
+/** Reject unknown branch ids before touching a user's branch assignments. */
+async function assertBranchesExist(branchIds: string[]): Promise<string[]> {
+  const unique = [...new Set(branchIds)];
+  if (unique.length === 0) return unique;
+
+  const found = await prisma.branch.findMany({
+    where: { id: { in: unique } },
+    select: { id: true },
+  });
+
+  if (found.length !== unique.length) {
+    const foundIds = new Set(found.map((branch) => branch.id));
+    const missing = unique.filter((id) => !foundIds.has(id));
+    throw badRequest('One or more branches do not exist', 'BRANCH_NOT_FOUND', { missing });
+  }
+
+  return unique;
+}
+
+// GET /api/admin/staff — List staff, optional branch filter
+router.get(
+  '/staff',
+  asyncHandler(async (req: Request, res: Response) => {
+    const query = parseInput(staffQuerySchema, req.query, 'INVALID_QUERY');
+
+    const where: Prisma.UserWhereInput = {};
+    if (query.branchId) where.branches = { some: { id: query.branchId } };
 
     const staff = await prisma.user.findMany({
       where,
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        role: true,
-        status: true,
-        emailVerified: true,
-        createdAt: true,
-        branches: { select: { id: true, name: true } },
-      },
+      select: staffSelect,
       orderBy: { createdAt: 'desc' },
     });
 
     res.json(staff);
-  } catch (error) {
-    console.error('List staff error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 // POST /api/admin/staff — Invite new staff
-router.post('/staff', async (req: Request, res: Response) => {
-  try {
-    const { email, role, name, branchIds } = req.body;
+router.post(
+  '/staff',
+  asyncHandler(async (req: Request, res: Response) => {
+    const input = parseInput(inviteSchema, req.body, 'INVALID_INVITE');
 
-    if (!email || !role) {
-      res.status(400).json({ error: 'Email and role are required' });
-      return;
+    const existing = await prisma.user.findUnique({
+      where: { email: input.email },
+      select: { id: true },
+    });
+    if (existing) throw conflict('A user with this email already exists', 'EMAIL_IN_USE');
+
+    // Fall back to the first branch when none was supplied so the invitee is
+    // never left without a branch (which would hide every screen from them).
+    let branchIds = await assertBranchesExist(input.branchIds ?? []);
+    if (branchIds.length === 0) {
+      const firstBranch = await prisma.branch.findFirst({
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      });
+      if (!firstBranch) {
+        throw badRequest('Create at least one branch before inviting staff', 'BRANCH_REQUIRED');
+      }
+      branchIds = [firstBranch.id];
     }
 
-    const validRoles = ['WAITER', 'KITCHEN', 'CASHIER', 'ADMIN'];
-    if (!validRoles.includes(role)) {
-      res.status(400).json({ error: 'Invalid role' });
-      return;
-    }
-
-    // Check if user already exists
-    const existing = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
-    if (existing) {
-      res.status(409).json({ error: 'A user with this email already exists' });
-      return;
-    }
-
-    // Generate invite token
-    const token = signInviteToken({ email: email.toLowerCase(), role });
-
-    // Create user as PENDING, connected to branches
-    const connectBranches = branchIds?.length
-      ? branchIds.map((id: string) => ({ id }))
-      : [];
-
-    let primaryBranchId: string | null = connectBranches[0]?.id ?? null;
-    if (!primaryBranchId) {
-      const first = await prisma.branch.findFirst({ orderBy: { createdAt: 'asc' } });
-      primaryBranchId = first?.id ?? null;
-    }
-    if (!primaryBranchId) {
-      res.status(400).json({ error: 'Create at least one branch before inviting staff' });
-      return;
-    }
-
-    const branchConnect =
-      connectBranches.length > 0
-        ? { connect: connectBranches }
-        : { connect: [{ id: primaryBranchId }] };
+    const token = signInviteToken({ email: input.email, role: input.role });
 
     const user = await prisma.user.create({
       data: {
-        email: email.toLowerCase(),
-        name: name || null,
-        role: role as any,
+        email: input.email,
+        name: input.name || null,
+        role: input.role,
         status: 'PENDING',
         verifyToken: token,
-        branches: branchConnect,
+        branches: { connect: branchIds.map((id) => ({ id })) },
       },
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        role: true,
-        status: true,
-        createdAt: true,
-        branches: { select: { id: true, name: true } },
-      },
+      select: staffSelect,
     });
 
-    // Send invite email
-    await sendInviteEmail(email.toLowerCase(), role, token);
+    // The account already exists, so a mail failure must not fail the invite.
+    // The admin can resend from the staff list once SMTP recovers.
+    let emailSent = true;
+    try {
+      await sendInviteEmail(input.email, input.role, token);
+    } catch (error) {
+      emailSent = false;
+      console.error('Invite email failed:', error);
+    }
 
-    res.status(201).json(user);
-  } catch (error) {
-    console.error('Invite staff error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+    res.status(201).json({ ...user, emailSent });
+  }),
+);
 
 // PATCH /api/admin/staff/:id/role — Change role
-router.patch('/staff/:id/role', async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const { role } = req.body;
-
-    const validRoles = ['WAITER', 'KITCHEN', 'CASHIER', 'ADMIN'];
-    if (!role || !validRoles.includes(role)) {
-      res.status(400).json({ error: 'Invalid role' });
-      return;
-    }
+router.patch(
+  '/staff/:id/role',
+  asyncHandler(async (req: Request, res: Response) => {
+    const userId = parseInput(idSchema, req.params.id, 'INVALID_STAFF_ID');
+    const input = parseInput(roleUpdateSchema, req.body, 'INVALID_ROLE');
 
     const user = await prisma.user.update({
-      where: { id },
-      data: { role: role as any },
-      select: { id: true, email: true, name: true, role: true, status: true, branches: { select: { id: true, name: true } } },
+      where: { id: userId },
+      data: { role: input.role },
+      select: staffSelect,
     });
 
     res.json(user);
-  } catch (error: any) {
-    if (error.code === 'P2025') {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
-    console.error('Change role error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 // PATCH /api/admin/staff/:id/branches — Update staff branch assignments
-router.patch('/staff/:id/branches', async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const { branchIds } = req.body;
+router.patch(
+  '/staff/:id/branches',
+  asyncHandler(async (req: Request, res: Response) => {
+    const userId = parseInput(idSchema, req.params.id, 'INVALID_STAFF_ID');
+    const input = parseInput(branchesUpdateSchema, req.body, 'INVALID_BRANCHES');
 
-    if (!branchIds || !Array.isArray(branchIds)) {
-      res.status(400).json({ error: 'branchIds array is required' });
-      return;
-    }
+    const branchIds = await assertBranchesExist(input.branchIds);
 
     const user = await prisma.user.update({
-      where: { id },
-      data: {
-        branches: { set: branchIds.map((bid: string) => ({ id: bid })) },
-      },
-      select: { id: true, email: true, name: true, role: true, status: true, branches: { select: { id: true, name: true } } },
+      where: { id: userId },
+      data: { branches: { set: branchIds.map((id) => ({ id })) } },
+      select: staffSelect,
     });
 
     res.json(user);
-  } catch (error: any) {
-    if (error.code === 'P2025') {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
-    console.error('Update branches error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 // POST /api/admin/staff/:id/resend-invite — Resend invite email
-router.post('/staff/:id/resend-invite', async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
+router.post(
+  '/staff/:id/resend-invite',
+  asyncHandler(async (req: Request, res: Response) => {
+    const userId = parseInput(idSchema, req.params.id, 'INVALID_STAFF_ID');
 
-    const user = await prisma.user.findUnique({ where: { id } });
-    if (!user) {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, role: true, status: true },
+    });
+    if (!user) throw notFound('User not found', 'USER_NOT_FOUND');
+    if (user.status !== 'PENDING') throw badRequest('User is already active', 'USER_ALREADY_ACTIVE');
 
-    if (user.status !== 'PENDING') {
-      res.status(400).json({ error: 'User is already active' });
-      return;
-    }
-
-    // Generate new token
     const token = signInviteToken({ email: user.email, role: user.role });
 
     await prisma.user.update({
-      where: { id },
+      where: { id: userId },
       data: { verifyToken: token },
     });
 
-    await sendInviteEmail(user.email, user.role, token);
+    try {
+      await sendInviteEmail(user.email, user.role, token);
+    } catch (error) {
+      console.error('Resend invite email failed:', error);
+      throw new AppError(
+        502,
+        'Invite link was refreshed, but the email could not be sent. Please try again.',
+        'EMAIL_SEND_FAILED',
+        { expose: true, cause: error },
+      );
+    }
 
     res.json({ message: 'Invite resent successfully' });
-  } catch (error) {
-    console.error('Resend invite error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 // DELETE /api/admin/staff/:id — Disable user
-router.delete('/staff/:id', async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
+router.delete(
+  '/staff/:id',
+  asyncHandler(async (req: Request, res: Response) => {
+    const userId = parseInput(idSchema, req.params.id, 'INVALID_STAFF_ID');
 
-    // Prevent self-deletion
-    if (id === req.user!.userId) {
-      res.status(400).json({ error: 'Cannot disable your own account' });
-      return;
+    if (userId === req.user!.userId) {
+      throw badRequest('Cannot disable your own account', 'CANNOT_DISABLE_SELF');
     }
 
     const user = await prisma.user.update({
-      where: { id },
+      where: { id: userId },
       data: { status: 'DISABLED' },
-      select: { id: true, email: true, name: true, role: true, status: true },
+      select: staffSelect,
     });
 
     res.json(user);
-  } catch (error: any) {
-    if (error.code === 'P2025') {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
-    console.error('Delete staff error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-router.patch('/staff/:id/enable', async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
+// PATCH /api/admin/staff/:id/enable — Restore user access
+router.patch(
+  '/staff/:id/enable',
+  asyncHandler(async (req: Request, res: Response) => {
+    const userId = parseInput(idSchema, req.params.id, 'INVALID_STAFF_ID');
+
     const user = await prisma.user.update({
-      where: { id },
+      where: { id: userId },
       data: { status: 'ACTIVE' },
-      select: { id: true, email: true, name: true, role: true, status: true },
+      select: staffSelect,
     });
+
     res.json(user);
-  } catch (error: any) {
-    if (error.code === 'P2025') {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
-    console.error('Enable staff error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 // DELETE /api/admin/staff/:id/permanent — Hard delete user
-router.delete('/staff/:id/permanent', async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    if (id === req.user!.userId) {
-      res.status(400).json({ error: 'Cannot delete your own account' });
-      return;
+router.delete(
+  '/staff/:id/permanent',
+  asyncHandler(async (req: Request, res: Response) => {
+    const userId = parseInput(idSchema, req.params.id, 'INVALID_STAFF_ID');
+
+    if (userId === req.user!.userId) {
+      throw badRequest('Cannot delete your own account', 'CANNOT_DELETE_SELF');
     }
-    await prisma.user.delete({ where: { id } });
+
+    // History (orders/sessions/payments) references the user with a restrict
+    // constraint. Explain the situation instead of surfacing a raw FK error.
+    const [orderCount, sessionCount, paymentCount] = await Promise.all([
+      prisma.order.count({ where: { waiterId: userId } }),
+      prisma.posSession.count({ where: { openedById: userId } }),
+      prisma.payment.count({ where: { confirmedById: userId } }),
+    ]);
+
+    if (orderCount + sessionCount + paymentCount > 0) {
+      throw conflict(
+        'Cannot permanently delete: this user is referenced by orders, sessions or payments. Disable the account instead.',
+        'USER_IN_USE',
+        { orderCount, sessionCount, paymentCount },
+      );
+    }
+
+    await prisma.user.delete({ where: { id: userId } });
+
     res.json({ message: 'User permanently deleted' });
-  } catch (error: any) {
-    if (error.code === 'P2025') {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
-    console.error('Hard delete staff error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 export default router;
