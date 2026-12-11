@@ -8,15 +8,6 @@ export const ADMIN_DEFAULT_PASSWORD = process.env.ADMIN_DEFAULT_PASSWORD || 'Adm
 // ─── Order Number Prefix ────────────────────────────
 export const ORDER_PREFIX = 'ORD';
 
-// ─── Monetary Helpers ───────────────────────────────
-export function toPaise(rupees: number): number {
-  return Math.round(rupees * 100);
-}
-
-export function fromPaise(paise: number): number {
-  return paise / 100;
-}
-
 // ─── Status Transitions ────────────────────────────
 export const ORDER_STATUS_TRANSITIONS: Record<string, { next: string; roles: string[] }[]> = {
   CREATED:          [{ next: 'SENT', roles: ['WAITER', 'ADMIN'] }],
