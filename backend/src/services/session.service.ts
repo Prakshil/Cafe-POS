@@ -1,75 +1,111 @@
 import prisma from '../lib/prisma.js';
+import { Prisma } from '../../prisma/generated/prisma/client.js';
 import sseService from './sse.service.js';
+import { conflict, notFound, AppError } from '../lib/errors.js';
+
+const MAX_SESSION_RETRIES = 5;
+
+function isRetryableTransactionError(error: unknown): boolean {
+  const candidate = error as { code?: string; message?: string };
+  return (
+    candidate?.code === 'P2034' ||
+    candidate?.code === 'P2028' ||
+    /could not serialize|serializ|deadlock/i.test(candidate?.message ?? '')
+  );
+}
 
 class SessionService {
   private closeMonitorIntervals: Map<string, NodeJS.Timeout> = new Map();
 
+  /**
+   * Open exactly one active session per branch.
+   *
+   * A plain "check then create" races two concurrent boots into two active
+   * sessions. A serializable transaction turns the race into a retryable
+   * serialization failure; the loser retries, sees the winner's session and
+   * returns 409 instead of creating a duplicate.
+   */
   async openSession(userId: string, branchId: string) {
-    // Check if there's already an active session for this branch
-    const existing = await prisma.posSession.findFirst({ where: { isActive: true, branchId } });
-    if (existing) {
-      throw Object.assign(new Error('A session is already active for this branch'), { status: 409 });
-    }
-
     const branchExists = await prisma.branch.findUnique({ where: { id: branchId }, select: { id: true } });
-    if (!branchExists) {
-      throw Object.assign(new Error('Branch not found'), { status: 404 });
+    if (!branchExists) throw notFound('Branch not found', 'BRANCH_NOT_FOUND');
+
+    for (let attempt = 0; attempt < MAX_SESSION_RETRIES; attempt += 1) {
+      try {
+        const session = await prisma.$transaction(
+          async (tx) => {
+            const existing = await tx.posSession.findFirst({
+              where: { isActive: true, branchId },
+              select: { id: true },
+            });
+            if (existing) {
+              throw conflict('A session is already active for this branch', 'SESSION_ALREADY_ACTIVE');
+            }
+
+            return tx.posSession.create({
+              data: { openedById: userId, branchId, isActive: true },
+              include: {
+                openedBy: { select: { id: true, name: true, email: true } },
+                branch: { select: { id: true, name: true } },
+              },
+            });
+          },
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        );
+
+        sseService.broadcast(
+          'session:opened',
+          {
+            session: {
+              id: session.id,
+              openedAt: session.openedAt,
+              openedBy: session.openedBy,
+              branchId: session.branchId,
+              branch: session.branch,
+            },
+          },
+          { targetBranchId: session.branchId },
+        );
+
+        return session;
+      } catch (error) {
+        if (error instanceof AppError) throw error;
+        if (isRetryableTransactionError(error) && attempt < MAX_SESSION_RETRIES - 1) {
+          continue;
+        }
+        throw error;
+      }
     }
 
-    const session = await prisma.posSession.create({
-      data: {
-        openedById: userId,
-        branchId,
-        isActive: true,
-      },
-      include: {
-        openedBy: { select: { id: true, name: true, email: true } },
-        branch: { select: { id: true, name: true } },
-      },
-    });
-
-    sseService.broadcast('session:opened', {
-      session: {
-        id: session.id,
-        openedAt: session.openedAt,
-        openedBy: session.openedBy,
-        branchId: session.branchId,
-        branch: session.branch,
-      },
-    });
-
-    return session;
+    throw conflict('Could not open a session due to concurrent activity. Please retry.', 'SESSION_RETRY');
   }
 
   async closeSession(sessionId: string) {
-    // Mark session as not active (prevents new orders)
     const session = await prisma.posSession.update({
       where: { id: sessionId },
       data: { isActive: false },
     });
 
-    // Count open orders
     const openOrders = await prisma.order.count({
-      where: {
+      where: { sessionId, status: { notIn: ['PAID', 'CANCELLED'] } },
+    });
+
+    sseService.broadcast(
+      'session:closing',
+      {
         sessionId,
-        status: { notIn: ['PAID', 'CANCELLED'] },
+        branchId: session.branchId,
+        openOrderCount: openOrders,
+        message:
+          openOrders > 0
+            ? `Session closing. ${openOrders} order(s) still pending.`
+            : 'Session closing. No pending orders.',
       },
-    });
+      { targetBranchId: session.branchId },
+    );
 
-    sseService.broadcast('session:closing', {
-      sessionId,
-      branchId: session.branchId,
-      openOrderCount: openOrders,
-      message: openOrders > 0
-        ? `Session closing. ${openOrders} order(s) still pending.`
-        : 'Session closing. No pending orders.',
-    });
-
-    // If no open orders, close immediately
     if (openOrders === 0) {
       await this.finalizeClose(sessionId);
     } else {
-      // Start monitoring for order completion
       this.startCloseMonitor(sessionId);
     }
 
@@ -77,58 +113,52 @@ class SessionService {
   }
 
   private startCloseMonitor(sessionId: string) {
-    // Clear existing monitor if any for this session
     const existingInterval = this.closeMonitorIntervals.get(sessionId);
-    if (existingInterval) {
-      clearInterval(existingInterval);
-    }
+    if (existingInterval) clearInterval(existingInterval);
 
     const interval = setInterval(async () => {
-      const openOrders = await prisma.order.count({
-        where: {
-          sessionId,
-          status: { notIn: ['PAID', 'CANCELLED'] },
-        },
-      });
+      try {
+        const openOrders = await prisma.order.count({
+          where: { sessionId, status: { notIn: ['PAID', 'CANCELLED'] } },
+        });
 
-      if (openOrders === 0) {
-        const iv = this.closeMonitorIntervals.get(sessionId);
-        if (iv) clearInterval(iv);
-        this.closeMonitorIntervals.delete(sessionId);
-        await this.finalizeClose(sessionId);
+        if (openOrders === 0) {
+          const iv = this.closeMonitorIntervals.get(sessionId);
+          if (iv) clearInterval(iv);
+          this.closeMonitorIntervals.delete(sessionId);
+          await this.finalizeClose(sessionId);
+        }
+      } catch (error) {
+        console.error('Session close monitor error:', error);
       }
-    }, 5000); // Check every 5 seconds
+    }, 5000);
 
     this.closeMonitorIntervals.set(sessionId, interval);
   }
 
   private async finalizeClose(sessionId: string) {
-    // Calculate total sales
     const salesResult = await prisma.payment.aggregate({
-      where: {
-        order: { sessionId },
-        status: 'PAID',
-      },
+      where: { order: { sessionId }, status: 'PAID' },
       _sum: { amount: true },
     });
 
     const totalSales = salesResult._sum.amount || 0;
 
-    // Update session
     const session = await prisma.posSession.update({
       where: { id: sessionId },
-      data: {
-        closedAt: new Date(),
-        totalSales,
-      },
+      data: { closedAt: new Date(), totalSales },
     });
 
-    sseService.broadcast('session:closed', {
-      sessionId,
-      branchId: session.branchId,
-      totalSales,
-      closedAt: new Date().toISOString(),
-    });
+    sseService.broadcast(
+      'session:closed',
+      {
+        sessionId,
+        branchId: session.branchId,
+        totalSales,
+        closedAt: new Date().toISOString(),
+      },
+      { targetBranchId: session.branchId },
+    );
 
     console.log(`📊 Session closed (branch: ${session.branchId}). Total sales: ₹${totalSales}`);
   }

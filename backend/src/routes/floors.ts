@@ -1,49 +1,77 @@
-// @ts-nocheck
-import { Router, Request, Response } from 'express';
+import { Router, type Request, type Response } from 'express';
 import prisma from '../lib/prisma.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorize } from '../middleware/authorize.js';
 import sseService from '../services/sse.service.js';
+import { asyncHandler, badRequest, conflict, notFound } from '../lib/errors.js';
+import {
+  getRequestedBranchId,
+  assertBranchAccess,
+  assertBranchExists,
+  branchScope,
+} from '../lib/branch-access.js';
 import '../types/index.js';
 
 const router = Router();
+const TABLE_SHAPES = ['ROUND', 'SQUARE', 'RECTANGLE'] as const;
 
-// All floor routes require authentication
 router.use(authenticate);
 
-// GET /api/floors — List all floors with tables, filtered by branch
-router.get('/', async (req: Request, res: Response) => {
-  try {
-    const branchId = (req.query.branchId as string) || (req.headers['x-branch-id'] as string);
-    const where: any = {};
+function param(value: string | string[]): string {
+  return Array.isArray(value) ? value[0] : value;
+}
 
-    if (branchId) {
-      where.branchId = branchId;
-    } else if (req.user!.role !== 'ADMIN' && req.user!.branchIds.length > 0) {
-      // Non-admin users: filter to their branches
-      where.branchId = { in: req.user!.branchIds };
-    }
+function parseId(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value.trim()) throw badRequest(`${field} is required`, 'VALIDATION_ERROR');
+  return value.trim();
+}
+
+function parseInteger(value: unknown, field: string, min: number, max: number): number {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw badRequest(`${field} must be a whole number between ${min} and ${max}`, 'VALIDATION_ERROR');
+  }
+  return parsed;
+}
+
+function parseCoordinate(value: unknown, field: string): number {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(parsed)) throw badRequest(`${field} must be a number`, 'VALIDATION_ERROR');
+  return parsed;
+}
+
+function parseShape(value: unknown): (typeof TABLE_SHAPES)[number] | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !TABLE_SHAPES.includes(value as (typeof TABLE_SHAPES)[number])) {
+    throw badRequest(`shape must be one of ${TABLE_SHAPES.join(', ')}`, 'VALIDATION_ERROR');
+  }
+  return value as (typeof TABLE_SHAPES)[number];
+}
+
+async function findFloorOrThrow(floorId: string) {
+  const floor = await prisma.floor.findUnique({ where: { id: floorId } });
+  if (!floor) throw notFound('Floor not found', 'FLOOR_NOT_FOUND');
+  return floor;
+}
+
+// GET /api/floors — Floors with tables, scoped to the caller's branches.
+router.get(
+  '/',
+  asyncHandler(async (req: Request, res: Response) => {
+    const where = branchScope(req, getRequestedBranchId(req) ?? null);
 
     const floors = await prisma.floor.findMany({
       where,
-      include: {
-        tables: {
-          orderBy: { number: 'asc' },
-        },
-      },
+      include: { tables: { orderBy: { number: 'asc' } } },
       orderBy: { createdAt: 'asc' },
     });
 
-    // Table is "occupied" only while it has a non-terminal order (not PAID / CANCELLED)
-    const tableIds = floors.flatMap((f) => f.tables.map((t) => t.id));
-    const tableOrderMap = new Map<string, string>(); // tableId -> orderId
+    const tableIds = floors.flatMap((floor) => floor.tables.map((table) => table.id));
+    const tableOrderMap = new Map<string, string>();
 
     if (tableIds.length > 0) {
       const active = await prisma.order.findMany({
-        where: {
-          tableId: { in: tableIds },
-          status: { notIn: ['PAID', 'CANCELLED'] },
-        },
+        where: { tableId: { in: tableIds }, status: { notIn: ['PAID', 'CANCELLED'] } },
         select: { id: true, tableId: true },
       });
       for (const row of active) tableOrderMap.set(row.tableId, row.id);
@@ -59,148 +87,148 @@ router.get('/', async (req: Request, res: Response) => {
     }));
 
     res.json(payload);
-  } catch (error) {
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-// POST /api/floors — Create floor (admin)
-router.post('/', authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const { name, branchId } = req.body;
-    if (!name) { res.status(400).json({ error: 'Name is required' }); return; }
-    if (!branchId) { res.status(400).json({ error: 'branchId is required' }); return; }
+// POST /api/floors — Create a floor (admin).
+router.post(
+  '/',
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!name) throw badRequest('Name is required', 'NAME_REQUIRED');
+
+    const branchId = parseId(req.body?.branchId, 'branchId');
+    assertBranchAccess(req, branchId);
+    await assertBranchExists(branchId);
 
     const floor = await prisma.floor.create({ data: { name, branchId } });
     res.status(201).json(floor);
-  } catch (error) {
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-// PATCH /api/floors/:id — Update floor (admin)
-router.patch('/:id', authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const floor = await prisma.floor.update({
-      where: { id: req.params.id as string },
-      data: { name: req.body.name },
-    });
-    res.json(floor);
-  } catch (error: any) {
-    if (error.code === 'P2025') { res.status(404).json({ error: 'Floor not found' }); return; }
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+// PATCH /api/floors/:id — Update a floor (admin).
+router.patch(
+  '/:id',
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const floor = await findFloorOrThrow(param(req.params.id));
+    assertBranchAccess(req, floor.branchId);
 
-// DELETE /api/floors/:id — Delete floor with cascade (admin)
-router.delete('/:id', authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    await prisma.floor.delete({ where: { id: req.params.id as string } });
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!name) throw badRequest('Name is required', 'NAME_REQUIRED');
+
+    const updated = await prisma.floor.update({ where: { id: floor.id }, data: { name } });
+    res.json(updated);
+  }),
+);
+
+// DELETE /api/floors/:id — Delete a floor (admin).
+router.delete(
+  '/:id',
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const floor = await findFloorOrThrow(param(req.params.id));
+    assertBranchAccess(req, floor.branchId);
+    await prisma.floor.delete({ where: { id: floor.id } });
     res.json({ message: 'Floor deleted' });
-  } catch (error: any) {
-    if (error.code === 'P2025') { res.status(404).json({ error: 'Floor not found' }); return; }
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-// ─── Table Routes ─────────────────────────────────────
+// GET /api/floors/:floorId/tables — Tables on a floor.
+router.get(
+  '/:floorId/tables',
+  asyncHandler(async (req: Request, res: Response) => {
+    const floor = await findFloorOrThrow(param(req.params.floorId));
+    assertBranchAccess(req, floor.branchId);
 
-// GET /api/floors/:floorId/tables
-router.get('/:floorId/tables', async (req: Request, res: Response) => {
-  try {
     const tables = await prisma.table.findMany({
-      where: { floorId: req.params.floorId as string },
+      where: { floorId: floor.id },
       orderBy: { number: 'asc' },
     });
     res.json(tables);
-  } catch (error) {
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-// POST /api/floors/:floorId/tables — Add table (admin)
-router.post('/:floorId/tables', authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const { number, seats, shape, posX, posY } = req.body;
+// POST /api/floors/:floorId/tables — Add a table (admin).
+router.post(
+  '/:floorId/tables',
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const floor = await findFloorOrThrow(param(req.params.floorId));
+    assertBranchAccess(req, floor.branchId);
 
-    if (!number) { res.status(400).json({ error: 'Table number is required' }); return; }
+    const number = parseInteger(req.body?.number, 'number', 1, 10_000);
+    const seats = req.body?.seats === undefined ? 4 : parseInteger(req.body.seats, 'seats', 1, 100);
+    const shape = parseShape(req.body?.shape) ?? 'SQUARE';
+    const posX = req.body?.posX === undefined ? 50 : parseCoordinate(req.body.posX, 'posX');
+    const posY = req.body?.posY === undefined ? 50 : parseCoordinate(req.body.posY, 'posY');
 
-    // Check for duplicate table number on the same floor
     const existing = await prisma.table.findUnique({
-      where: { floorId_number: { floorId: req.params.floorId as string, number } },
+      where: { floorId_number: { floorId: floor.id, number } },
+      select: { id: true },
     });
-    if (existing) {
-      res.status(409).json({ error: `Table T${number} already exists on this floor` });
-      return;
-    }
+    if (existing) throw conflict(`Table T${number} already exists on this floor`, 'TABLE_EXISTS');
 
     const table = await prisma.table.create({
-      data: {
-        number,
-        seats: seats || 4,
-        shape: shape || 'SQUARE',
-        posX: posX || 50,
-        posY: posY || 50,
-        floorId: req.params.floorId as string,
-      },
+      data: { number, seats, shape, posX, posY, floorId: floor.id },
     });
-
     res.status(201).json(table);
-  } catch (error: any) {
-    if (error.code === 'P2002') { res.status(409).json({ error: 'A table with this number already exists on this floor' }); return; }
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-// PATCH /api/floors/tables/:id — Update table (admin)
-router.patch('/tables/:id', authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const { number, seats, shape, posX, posY, isActive } = req.body;
-
-    const table = await prisma.table.update({
-      where: { id: req.params.id as string },
-      data: {
-        ...(number !== undefined && { number }),
-        ...(seats !== undefined && { seats }),
-        ...(shape && { shape }),
-        ...(posX !== undefined && { posX }),
-        ...(posY !== undefined && { posY }),
-        ...(isActive !== undefined && { isActive }),
-      },
+// PATCH /api/floors/tables/:id — Update a table (admin).
+router.patch(
+  '/tables/:id',
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const table = await prisma.table.findUnique({
+      where: { id: param(req.params.id) },
+      include: { floor: { select: { branchId: true } } },
     });
+    if (!table) throw notFound('Table not found', 'TABLE_NOT_FOUND');
+    assertBranchAccess(req, table.floor.branchId);
 
-    sseService.broadcast('floor:table_updated', { table });
+    const data: Record<string, unknown> = {};
+    if (req.body?.number !== undefined) data.number = parseInteger(req.body.number, 'number', 1, 10_000);
+    if (req.body?.seats !== undefined) data.seats = parseInteger(req.body.seats, 'seats', 1, 100);
+    if (req.body?.shape !== undefined) data.shape = parseShape(req.body.shape);
+    if (req.body?.posX !== undefined) data.posX = parseCoordinate(req.body.posX, 'posX');
+    if (req.body?.posY !== undefined) data.posY = parseCoordinate(req.body.posY, 'posY');
+    if (req.body?.isActive !== undefined) data.isActive = Boolean(req.body.isActive);
 
-    res.json(table);
-  } catch (error: any) {
-    if (error.code === 'P2025') { res.status(404).json({ error: 'Table not found' }); return; }
-    if (error.code === 'P2002') { res.status(409).json({ error: 'A table with this number already exists on this floor' }); return; }
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+    const updated = await prisma.table.update({ where: { id: table.id }, data });
+    sseService.broadcast(
+      'floor:table_updated',
+      { table: updated },
+      { targetBranchId: table.floor.branchId },
+    );
+    res.json(updated);
+  }),
+);
 
-// DELETE /api/floors/tables/:id — Delete table (admin)
-router.delete('/tables/:id', authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    // Check for active orders on this table
+// DELETE /api/floors/tables/:id — Delete a table (admin).
+router.delete(
+  '/tables/:id',
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const table = await prisma.table.findUnique({
+      where: { id: param(req.params.id) },
+      include: { floor: { select: { branchId: true } } },
+    });
+    if (!table) throw notFound('Table not found', 'TABLE_NOT_FOUND');
+    assertBranchAccess(req, table.floor.branchId);
+
     const activeOrders = await prisma.order.count({
-      where: {
-        tableId: req.params.id as string,
-        status: { notIn: ['PAID', 'CANCELLED'] },
-      },
+      where: { tableId: table.id, status: { notIn: ['PAID', 'CANCELLED'] } },
     });
-
     if (activeOrders > 0) {
-      res.status(409).json({ error: `Cannot delete: ${activeOrders} active orders on this table` });
-      return;
+      throw conflict(`Cannot delete: ${activeOrders} active orders on this table`, 'TABLE_HAS_ACTIVE_ORDERS');
     }
 
-    await prisma.table.delete({ where: { id: req.params.id as string } });
+    await prisma.table.delete({ where: { id: table.id } });
     res.json({ message: 'Table deleted' });
-  } catch (error: any) {
-    if (error.code === 'P2025') { res.status(404).json({ error: 'Table not found' }); return; }
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 export default router;

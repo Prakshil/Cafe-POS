@@ -1,4 +1,4 @@
-import { Response } from 'express';
+import type { Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 
 interface SSEClient {
@@ -6,6 +6,15 @@ interface SSEClient {
   res: Response;
   userId: string;
   role: string;
+  branchIds: string[];
+}
+
+interface BroadcastOptions {
+  targetRoles?: string[];
+  targetUserIds?: string[];
+  excludeUserId?: string;
+  /** Only deliver to clients that belong to this branch (admins always receive). */
+  targetBranchId?: string;
 }
 
 class SSEService {
@@ -16,21 +25,19 @@ class SSEService {
     this.startHeartbeat();
   }
 
-  addClient(userId: string, role: string, res: Response): string {
+  addClient(userId: string, role: string, branchIds: string[], res: Response): string {
     const clientId = uuidv4();
 
-    // Set SSE headers
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
-      'Connection': 'keep-alive',
-      'X-Accel-Buffering': 'no', // For nginx
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
     });
 
-    // Send initial connection event
     res.write(`event: connected\ndata: ${JSON.stringify({ clientId })}\n\n`);
 
-    this.clients.set(clientId, { id: clientId, res, userId, role });
+    this.clients.set(clientId, { id: clientId, res, userId, role, branchIds });
 
     console.log(`📡 SSE client connected: ${clientId} (${role})`);
 
@@ -45,37 +52,34 @@ class SSEService {
     }
   }
 
-  broadcast(
-    event: string,
-    data: any,
-    options?: {
-      targetRoles?: string[];
-      targetUserIds?: string[];
-      excludeUserId?: string;
-    }
-  ): void {
+  broadcast(event: string, data: unknown, options?: BroadcastOptions): void {
     const message = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 
     this.clients.forEach((client) => {
-      // Role filtering
       if (options?.targetRoles && !options.targetRoles.includes(client.role)) {
         return;
       }
 
-      // User filtering
       if (options?.targetUserIds && !options.targetUserIds.includes(client.userId)) {
         return;
       }
 
-      // Exclude specific user
       if (options?.excludeUserId && client.userId === options.excludeUserId) {
+        return;
+      }
+
+      // Cross-branch isolation: non-admins only receive events for their branches.
+      if (
+        options?.targetBranchId &&
+        client.role !== 'ADMIN' &&
+        !client.branchIds.includes(options.targetBranchId)
+      ) {
         return;
       }
 
       try {
         client.res.write(message);
-      } catch (error) {
-        // Client probably disconnected
+      } catch {
         this.removeClient(client.id);
       }
     });
@@ -95,7 +99,7 @@ class SSEService {
           this.removeClient(client.id);
         }
       });
-    }, 30000); // 30 seconds
+    }, 30000);
   }
 
   destroy(): void {
@@ -106,6 +110,5 @@ class SSEService {
   }
 }
 
-// Singleton
 export const sseService = new SSEService();
 export default sseService;

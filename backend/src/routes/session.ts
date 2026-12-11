@@ -1,18 +1,24 @@
-import { Router, Request, Response } from 'express';
+import { Router, type Request, type Response } from 'express';
 import prisma from '../lib/prisma.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorize } from '../middleware/authorize.js';
 import sessionService from '../services/session.service.js';
+import { asyncHandler, badRequest, notFound } from '../lib/errors.js';
+import { getRequestedBranchId, assertBranchAccess, assertBranchExists, branchScope } from '../lib/branch-access.js';
 import '../types/index.js';
 
 const router = Router();
 
-// GET /api/session/active — Get active session for a branch (any authenticated user)
-router.get('/active', authenticate, async (req: Request, res: Response) => {
-  try {
-    const branchId = (req.query.branchId as string)
-      || (req.headers['x-branch-id'] as string)
-      || req.user?.branchIds?.[0];
+// GET /api/session/active — Active session for the caller's branch.
+router.get(
+  '/active',
+  authenticate,
+  asyncHandler(async (req: Request, res: Response) => {
+    const explicit = getRequestedBranchId(req);
+    if (explicit) assertBranchAccess(req, explicit);
+
+    const user = req.user!;
+    const branchId = explicit || (user.role !== 'ADMIN' ? user.branchIds[0] : undefined);
 
     if (!branchId) {
       res.json(null);
@@ -28,18 +34,16 @@ router.get('/active', authenticate, async (req: Request, res: Response) => {
     });
 
     res.json(session);
-  } catch (error) {
-    console.error('Get active session error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-// GET /api/session/history — Session history (admin only), optional branch filter
-router.get('/history', authenticate, authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const { branchId } = req.query;
-    const where: any = {};
-    if (branchId) where.branchId = branchId;
+// GET /api/session/history — Session history (admin only), optional branch filter.
+router.get(
+  '/history',
+  authenticate,
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const where = branchScope(req, getRequestedBranchId(req) ?? null);
 
     const sessions = await prisma.posSession.findMany({
       where,
@@ -53,55 +57,55 @@ router.get('/history', authenticate, authorize('ADMIN'), async (req: Request, re
     });
 
     res.json(sessions);
-  } catch (error) {
-    console.error('Session history error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-// POST /api/session/open — Open new session for a branch (admin only)
-router.post('/open', authenticate, authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const { branchId } = req.body;
-    if (!branchId) {
-      res.status(400).json({ error: 'branchId is required' });
-      return;
+// POST /api/session/open — Open a session for a branch (admin only).
+router.post(
+  '/open',
+  authenticate,
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const rawBranchId = req.body?.branchId;
+    if (typeof rawBranchId !== 'string' || !rawBranchId.trim()) {
+      throw badRequest('branchId is required', 'BRANCH_REQUIRED');
     }
+    const branchId = rawBranchId.trim();
+
+    assertBranchAccess(req, branchId);
+    await assertBranchExists(branchId);
 
     const session = await sessionService.openSession(req.user!.userId, branchId);
     res.status(201).json(session);
-  } catch (error: any) {
-    if (error.status === 409) {
-      res.status(409).json({ error: error.message });
-      return;
-    }
-    console.error('Open session error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-// POST /api/session/close — Close active session for a branch (admin only)
-router.post('/close', authenticate, authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const branchId = req.body.branchId || (req.headers['x-branch-id'] as string);
-    if (!branchId) {
-      res.status(400).json({ error: 'branchId is required' });
-      return;
+// POST /api/session/close — Close the active session for a branch (admin only).
+router.post(
+  '/close',
+  authenticate,
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const branchId = getRequestedBranchId(req) ?? req.body?.branchId;
+    if (!branchId || typeof branchId !== 'string') {
+      throw badRequest('branchId is required', 'BRANCH_REQUIRED');
     }
 
-    const activeSession = await prisma.posSession.findFirst({ where: { isActive: true, branchId } });
+    assertBranchAccess(req, branchId);
+    await assertBranchExists(branchId);
+
+    const activeSession = await prisma.posSession.findFirst({
+      where: { isActive: true, branchId },
+      orderBy: { openedAt: 'desc' },
+    });
 
     if (!activeSession) {
-      res.status(404).json({ error: 'No active session for this branch' });
-      return;
+      throw notFound('No active session for this branch', 'SESSION_NOT_FOUND');
     }
 
     const result = await sessionService.closeSession(activeSession.id);
     res.json(result);
-  } catch (error) {
-    console.error('Close session error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 export default router;
