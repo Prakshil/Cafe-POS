@@ -8,7 +8,6 @@ import { formatCurrency, formatTime } from '../../lib/formatters';
 import api from '../../lib/api';
 import type { DashboardData } from '../../types';
 import { useBranchStore } from '../../store/useBranchStore';
-import React from 'react';
 
 export default function Dashboard() {
   const [data, setData] = useState<DashboardData | null>(null);

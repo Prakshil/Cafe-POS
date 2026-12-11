@@ -94,8 +94,6 @@ export default function Reports() {
     doc.save(`Report_${selectedYear}_${selectedMonth}.pdf`);
   };
 
-  const selectClass = "bg-surface-2 border border-edge rounded text-xs font-bold text-ink-primary px-3 py-2 focus:border-neon-pink outline-none cursor-pointer";
-
   return (
     <div className="space-y-6">
       {/* Header */}

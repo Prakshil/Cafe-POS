@@ -24,16 +24,7 @@ export default function KitchenQueue() {
   const fetchOrders = async () => {
     try {
       const { data } = await api.get('/orders');
-      const sentOrders = data.filter((o: Order) => o.status === 'SENT');
-      for (const o of sentOrders) {
-        try { await api.patch(`/orders/${o.id}/status`, { status: 'PENDING' }); } catch { }
-      }
-      if (sentOrders.length > 0) {
-        const { data: refreshed } = await api.get('/orders');
-        setOrders(refreshed);
-      } else {
-        setOrders(data);
-      }
+      setOrders(data);
     } catch { }
   };
 

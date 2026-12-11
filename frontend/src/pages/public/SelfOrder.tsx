@@ -38,6 +38,7 @@ export default function SelfOrder() {
   const [products, setProducts] = useState<Product[]>([]);
   const [availableTables, setAvailableTables] = useState<AvailableTable[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [upiEnabled, setUpiEnabled] = useState(false);
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -70,6 +71,7 @@ export default function SelfOrder() {
         setProducts(data.products);
         setAvailableTables(data.availableTables);
         setSelectedCategory(data.categories[0]?.id || null);
+        setUpiEnabled(Boolean(data.paymentConfig?.upiEnabled && data.paymentConfig?.upiId));
 
         if (data.requestedTable && !data.requestedTable.occupied) {
           setTableId(data.requestedTable.id);
@@ -154,7 +156,15 @@ export default function SelfOrder() {
       setOrderNumber(data.orderNumber);
       setTrackingToken(data.trackingToken);
       setEstimatedMinutes(data.estimatedMinutes || 0);
-      navigate(`/self-order/payment/${data.orderId}?token=${encodeURIComponent(data.trackingToken)}`);
+
+      if (paymentOption === 'PREPAID_UPI') {
+        // Prepaid orders go straight to the online payment sheet.
+        navigate(`/self-order/payment/${data.orderId}?token=${encodeURIComponent(data.trackingToken)}`);
+      } else {
+        // Pay-at-counter orders skip payment and show live tracking here.
+        setCustomerStatus('TO_COOK');
+        setTracking(true);
+      }
     } catch (e: any) {
       setError(e.response?.data?.error || 'Failed to place order');
     } finally {
@@ -236,14 +246,16 @@ export default function SelfOrder() {
                   />
                   Pay at Counter
                 </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="radio"
-                    checked={paymentOption === 'PREPAID_UPI'}
-                    onChange={() => setPaymentOption('PREPAID_UPI')}
-                  />
-                  Prepaid UPI
-                </label>
+                {upiEnabled && (
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      checked={paymentOption === 'PREPAID_UPI'}
+                      onChange={() => setPaymentOption('PREPAID_UPI')}
+                    />
+                    Prepaid UPI
+                  </label>
+                )}
               </div>
             </div>
           </Card>

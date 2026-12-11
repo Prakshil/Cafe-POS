@@ -84,7 +84,6 @@ export default function OrderPage() {
     try {
       const { data } = await api.post('/orders', { tableId, items: cart });
       addToast('success', `Order ${data.orderNumber} sent to kitchen!`);
-      await api.patch(`/orders/${data.id}/status`, { status: 'SENT' });
       setCart([]);
     } catch (err: any) {
       addToast('error', err.response?.data?.error || 'Failed to create order');

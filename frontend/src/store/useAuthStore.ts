@@ -1,6 +1,26 @@
 import { create } from 'zustand';
 import api from '../lib/api';
+import { useBranchStore } from './useBranchStore';
 import type { User } from '../types';
+
+/**
+ * Non-admin users can only see branches they are a member of. The admin-only
+ * /api/branches endpoint must not be called for them, so seed the branch store
+ * from the branches included in the login / me payload.
+ */
+function syncBranchesForUser(user: User | null) {
+  if (!user || user.role === 'ADMIN') return;
+  const branches = user.branches ?? [];
+  const branchStore = useBranchStore.getState();
+  branchStore.setAvailableBranches(branches);
+  if (branches.length === 0) {
+    branchStore.setSelectedBranchId(null);
+    return;
+  }
+  if (!branchStore.selectedBranchId || !branches.some((b) => b.id === branchStore.selectedBranchId)) {
+    branchStore.setSelectedBranchId(branches[0].id);
+  }
+}
 
 interface AuthState {
   user: User | null;
@@ -20,6 +40,7 @@ export const useAuthStore = create<AuthState>((set) => ({
   login: async (email: string, password: string) => {
     const { data } = await api.post('/auth/login', { email, password });
     sessionStorage.setItem('accessToken', data.accessToken);
+    syncBranchesForUser(data.user);
     set({ user: data.user, isAuthenticated: true });
   },
 
@@ -28,6 +49,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       await api.post('/auth/logout');
     } catch {}
     sessionStorage.removeItem('accessToken');
+    useBranchStore.getState().clearBranchStore();
     set({ user: null, isAuthenticated: false });
   },
 
@@ -38,10 +60,12 @@ export const useAuthStore = create<AuthState>((set) => ({
         // Try refresh
         const { data } = await api.post('/auth/refresh');
         sessionStorage.setItem('accessToken', data.accessToken);
+        syncBranchesForUser(data.user);
         set({ user: data.user, isAuthenticated: true, isLoading: false });
         return;
       }
       const { data } = await api.get('/auth/me');
+      syncBranchesForUser(data);
       set({ user: data, isAuthenticated: true, isLoading: false });
     } catch {
       sessionStorage.removeItem('accessToken');
@@ -49,5 +73,8 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
   },
 
-  setUser: (user: User) => set({ user, isAuthenticated: true }),
+  setUser: (user: User) => {
+    syncBranchesForUser(user);
+    set({ user, isAuthenticated: true });
+  },
 }));

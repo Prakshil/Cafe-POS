@@ -1,7 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { useAuthStore } from '../store/useAuthStore';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
+// Same-origin by default (Vite dev proxy routes /api → backend). Set
+// VITE_API_URL only when the API lives on a different origin in production.
+const API_BASE = import.meta.env.VITE_API_URL || '/api';
 
 type SSEHandler = (data: any) => void;
 
