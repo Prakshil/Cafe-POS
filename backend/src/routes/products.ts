@@ -1,233 +1,333 @@
-// @ts-nocheck
-import { Router, Request, Response } from 'express';
+import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
 import prisma from '../lib/prisma.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorize } from '../middleware/authorize.js';
 import { withFallbackProductImages } from '../services/product-image.service.js';
+import { asyncHandler, badRequest, conflict, notFound } from '../lib/errors.js';
+import { idSchema, moneySchema, parseInput } from '../lib/validation.js';
+import type { Prisma } from '../../prisma/generated/prisma/client.js';
 import '../types/index.js';
 
 const categoriesRouter = Router();
 const productsRouter = Router();
 
+const nameSchema = z.string().trim().min(1, 'is required').max(120);
+const optionalText = (max: number) => z.string().trim().max(max).optional();
+const taxPercentSchema = z.number().finite().min(0, 'must be zero or greater').max(100, 'must be 100 or less');
 
-categoriesRouter.get('/', authenticate, async (_req: Request, res: Response) => {
-  try {
+const categoryCreateSchema = z.object({
+  name: nameSchema,
+  icon: optionalText(64),
+  sortOrder: z.number().int().min(0).max(100_000).optional(),
+});
+
+const categoryUpdateSchema = categoryCreateSchema.partial();
+
+const variantOptionSchema = z.object({
+  label: z.string().trim().min(1).max(80),
+  extraPrice: moneySchema.default(0),
+});
+
+const variantSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  options: z.array(variantOptionSchema).min(1).max(50),
+});
+
+const toppingSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  price: moneySchema,
+});
+
+const productCreateSchema = z.object({
+  name: nameSchema,
+  price: moneySchema,
+  description: optionalText(2000),
+  imageUrl: optionalText(2048),
+  categoryId: idSchema,
+  taxPercent: taxPercentSchema.optional(),
+  variants: z.array(variantSchema).max(20).optional(),
+  toppings: z.array(toppingSchema).max(50).optional(),
+});
+
+// Update is a partial create; client payloads may also include a stray `id`,
+// which zod strips rather than rejecting.
+const productUpdateSchema = productCreateSchema.partial().extend({
+  isActive: z.boolean().optional(),
+});
+
+const productQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(200).default(15),
+  categoryId: idSchema.optional(),
+  active: z.enum(['true', 'false']).optional(),
+  search: z.string().trim().max(120).optional(),
+  withFallbackImages: z.enum(['true', 'false', '1', '0']).optional(),
+});
+
+const productInclude = {
+  category: { select: { id: true, name: true, icon: true } },
+  variants: true,
+  toppings: true,
+} satisfies Prisma.ProductInclude;
+
+async function assertCategoryExists(categoryId: string): Promise<void> {
+  const category = await prisma.category.findUnique({
+    where: { id: categoryId },
+    select: { id: true },
+  });
+  if (!category) throw badRequest('Category not found', 'CATEGORY_NOT_FOUND');
+}
+
+// ─── Categories ─────────────────────────────────────
+
+categoriesRouter.get(
+  '/',
+  authenticate,
+  asyncHandler(async (_req: Request, res: Response) => {
     const categories = await prisma.category.findMany({
       include: { _count: { select: { products: true } } },
       orderBy: { sortOrder: 'asc' },
     });
     res.json(categories);
-  } catch (error) {
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
+  }),
+);
 
 // POST /api/categories
-categoriesRouter.post('/', authenticate, authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const { name, icon, sortOrder } = req.body;
-    if (!name) { res.status(400).json({ error: 'Name is required' }); return; }
+categoriesRouter.post(
+  '/',
+  authenticate,
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const input = parseInput(categoryCreateSchema, req.body, 'INVALID_CATEGORY');
 
     const category = await prisma.category.create({
-      data: { name, icon, sortOrder: sortOrder || 0 },
+      data: {
+        name: input.name,
+        icon: input.icon ?? null,
+        sortOrder: input.sortOrder ?? 0,
+      },
     });
     res.status(201).json(category);
-  } catch (error) {
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 // PATCH /api/categories/:id
-categoriesRouter.patch('/:id', authenticate, authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const { name, icon, sortOrder } = req.body;
-    const category = await prisma.category.update({
-      where: { id: req.params.id as string },
-      data: { ...(name && { name }), ...(icon !== undefined && { icon }), ...(sortOrder !== undefined && { sortOrder }) },
-    });
+categoriesRouter.patch(
+  '/:id',
+  authenticate,
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const categoryId = parseInput(idSchema, req.params.id, 'INVALID_CATEGORY_ID');
+    const input = parseInput(categoryUpdateSchema, req.body, 'INVALID_CATEGORY');
+
+    const data: Prisma.CategoryUpdateInput = {};
+    if (input.name !== undefined) data.name = input.name;
+    if (input.icon !== undefined) data.icon = input.icon || null;
+    if (input.sortOrder !== undefined) data.sortOrder = input.sortOrder;
+
+    const category = await prisma.category.update({ where: { id: categoryId }, data });
     res.json(category);
-  } catch (error: any) {
-    if (error.code === 'P2025') { res.status(404).json({ error: 'Category not found' }); return; }
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 // DELETE /api/categories/:id
-categoriesRouter.delete('/:id', authenticate, authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const productCount = await prisma.product.count({ where: { categoryId: req.params.id as string } });
-    if (productCount > 0) {
-      res.status(409).json({ error: `Cannot delete: ${productCount} products in this category` });
-      return;
-    }
-    await prisma.category.delete({ where: { id: req.params.id as string } });
-    res.json({ message: 'Category deleted' });
-  } catch (error: any) {
-    if (error.code === 'P2025') { res.status(404).json({ error: 'Category not found' }); return; }
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+categoriesRouter.delete(
+  '/:id',
+  authenticate,
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const categoryId = parseInput(idSchema, req.params.id, 'INVALID_CATEGORY_ID');
 
+    const productCount = await prisma.product.count({ where: { categoryId } });
+    if (productCount > 0) {
+      throw conflict(
+        `Cannot delete: ${productCount} product${productCount === 1 ? '' : 's'} in this category`,
+        'CATEGORY_NOT_EMPTY',
+        { productCount },
+      );
+    }
+
+    await prisma.category.delete({ where: { id: categoryId } });
+    res.json({ message: 'Category deleted' });
+  }),
+);
+
+// ─── Products ───────────────────────────────────────
 
 // GET /api/products
-productsRouter.get('/', authenticate, async (req: Request, res: Response) => {
-  try {
-    const { categoryId, active, search, page = '1', limit = '15', withFallbackImages } = req.query;
-    const where: any = {};
-    if (categoryId) where.categoryId = categoryId;
-    if (active === 'true') where.isActive = true;
-    if (active === 'false') where.isActive = false;
-    if (search && typeof search === 'string') {
+productsRouter.get(
+  '/',
+  authenticate,
+  asyncHandler(async (req: Request, res: Response) => {
+    const query = parseInput(productQuerySchema, req.query, 'INVALID_QUERY');
+
+    const where: Prisma.ProductWhereInput = {};
+    if (query.categoryId) where.categoryId = query.categoryId;
+    if (query.active) where.isActive = query.active === 'true';
+    if (query.search) {
       where.OR = [
-        { name: { contains: search, mode: 'insensitive' } },
-        { description: { contains: search, mode: 'insensitive' } },
+        { name: { contains: query.search, mode: 'insensitive' } },
+        { description: { contains: query.search, mode: 'insensitive' } },
       ];
     }
 
-    const pageNum = parseInt(page as string, 10) || 1;
-    const limitNum = parseInt(limit as string, 10) || 15;
-    const skip = (pageNum - 1) * limitNum;
-    const includeFallbackImages = withFallbackImages === 'true' || withFallbackImages === '1';
+    const skip = (query.page - 1) * query.limit;
+    const includeFallbackImages =
+      query.withFallbackImages === 'true' || query.withFallbackImages === '1';
 
     const [products, total] = await Promise.all([
       prisma.product.findMany({
         where,
-        include: {
-          category: { select: { id: true, name: true, icon: true } },
-          variants: true,
-          toppings: true,
-        },
+        include: productInclude,
         orderBy: { name: 'asc' },
         skip,
-        take: limitNum,
+        take: query.limit,
       }),
-      prisma.product.count({ where })
+      prisma.product.count({ where }),
     ]);
 
-    const responseProducts = includeFallbackImages
-      ? await withFallbackProductImages(products as any)
-      : products;
+    const data = includeFallbackImages ? await withFallbackProductImages(products) : products;
 
     res.json({
-      data: responseProducts,
+      data,
       pagination: {
         total,
-        page: pageNum,
-        limit: limitNum,
-        totalPages: Math.ceil(total / limitNum),
-      }
+        page: query.page,
+        limit: query.limit,
+        totalPages: Math.ceil(total / query.limit),
+      },
     });
-  } catch (error) {
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 // GET /api/products/:id
-productsRouter.get('/:id', authenticate, async (req: Request, res: Response) => {
-  try {
+productsRouter.get(
+  '/:id',
+  authenticate,
+  asyncHandler(async (req: Request, res: Response) => {
+    const productId = parseInput(idSchema, req.params.id, 'INVALID_PRODUCT_ID');
+
     const product = await prisma.product.findUnique({
-      where: { id: req.params.id as string },
+      where: { id: productId },
       include: { category: true, variants: true, toppings: true },
     });
-    if (!product) { res.status(404).json({ error: 'Product not found' }); return; }
+    if (!product) throw notFound('Product not found', 'PRODUCT_NOT_FOUND');
+
     res.json(product);
-  } catch (error) {
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-productsRouter.post('/', authenticate, authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const { name, price, description, imageUrl, categoryId, taxPercent, variants, toppings } = req.body;
-
-    if (!name || price === undefined || !categoryId) {
-      res.status(400).json({ error: 'Name, price, and categoryId are required' });
-      return;
-    }
+// POST /api/products
+productsRouter.post(
+  '/',
+  authenticate,
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const input = parseInput(productCreateSchema, req.body, 'INVALID_PRODUCT');
+    await assertCategoryExists(input.categoryId);
 
     const product = await prisma.product.create({
       data: {
-        name,
-        price,
-        description,
-        imageUrl,
-        categoryId,
-        taxPercent: taxPercent || 5,
-        variants: variants ? { create: variants } : undefined,
-        toppings: toppings ? { create: toppings } : undefined,
+        name: input.name,
+        price: input.price,
+        description: input.description || null,
+        imageUrl: input.imageUrl || null,
+        categoryId: input.categoryId,
+        taxPercent: input.taxPercent ?? 5,
+        variants: input.variants?.length
+          ? {
+              create: input.variants.map((variant) => ({
+                name: variant.name,
+                options: variant.options as Prisma.InputJsonValue,
+              })),
+            }
+          : undefined,
+        toppings: input.toppings?.length ? { create: input.toppings } : undefined,
       },
       include: { category: true, variants: true, toppings: true },
     });
 
     res.status(201).json(product);
-  } catch (error) {
-    console.error('Create product error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 // PATCH /api/products/:id
-productsRouter.patch('/:id', authenticate, authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const { name, price, description, imageUrl, categoryId, taxPercent, isActive, variants, toppings } = req.body;
+productsRouter.patch(
+  '/:id',
+  authenticate,
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const productId = parseInput(idSchema, req.params.id, 'INVALID_PRODUCT_ID');
+    const input = parseInput(productUpdateSchema, req.body, 'INVALID_PRODUCT');
 
-    // Update basic fields
-    const product = await prisma.product.update({
-      where: { id: req.params.id as string },
-      data: {
-        ...(name && { name }),
-        ...(price !== undefined && { price }),
-        ...(description !== undefined && { description }),
-        ...(imageUrl !== undefined && { imageUrl }),
-        ...(categoryId && { categoryId }),
-        ...(taxPercent !== undefined && { taxPercent }),
-        ...(isActive !== undefined && { isActive }),
-      },
-      include: { category: true, variants: true, toppings: true },
+    if (input.categoryId !== undefined) await assertCategoryExists(input.categoryId);
+
+    const data: Prisma.ProductUncheckedUpdateInput = {};
+    if (input.name !== undefined) data.name = input.name;
+    if (input.price !== undefined) data.price = input.price;
+    if (input.description !== undefined) data.description = input.description || null;
+    if (input.imageUrl !== undefined) data.imageUrl = input.imageUrl || null;
+    if (input.categoryId !== undefined) data.categoryId = input.categoryId;
+    if (input.taxPercent !== undefined) data.taxPercent = input.taxPercent;
+    if (input.isActive !== undefined) data.isActive = input.isActive;
+
+    // Replace relations atomically: a failed insert must not leave a product
+    // with its variants/toppings deleted.
+    await prisma.$transaction(async (tx) => {
+      await tx.product.update({ where: { id: productId }, data });
+
+      if (input.variants !== undefined) {
+        await tx.variant.deleteMany({ where: { productId } });
+        if (input.variants.length > 0) {
+          await tx.variant.createMany({
+            data: input.variants.map((variant) => ({
+              productId,
+              name: variant.name,
+              options: variant.options as Prisma.InputJsonValue,
+            })),
+          });
+        }
+      }
+
+      if (input.toppings !== undefined) {
+        await tx.topping.deleteMany({ where: { productId } });
+        if (input.toppings.length > 0) {
+          await tx.topping.createMany({
+            data: input.toppings.map((topping) => ({
+              productId,
+              name: topping.name,
+              price: topping.price,
+            })),
+          });
+        }
+      }
     });
 
-    // If variants provided, replace them
-    if (variants) {
-      await prisma.variant.deleteMany({ where: { productId: req.params.id as string } });
-      await prisma.variant.createMany({
-        data: variants.map((v: any) => ({ ...v, productId: req.params.id as string })),
-      });
-    }
-
-    // If toppings provided, replace them
-    if (toppings) {
-      await prisma.topping.deleteMany({ where: { productId: req.params.id as string } });
-      await prisma.topping.createMany({
-        data: toppings.map((t: any) => ({ ...t, productId: req.params.id as string })),
-      });
-    }
-
-    // Refetch with updated relations
     const updated = await prisma.product.findUnique({
-      where: { id: req.params.id as string },
+      where: { id: productId },
       include: { category: true, variants: true, toppings: true },
     });
+    if (!updated) throw notFound('Product not found', 'PRODUCT_NOT_FOUND');
 
     res.json(updated);
-  } catch (error: any) {
-    if (error.code === 'P2025') { res.status(404).json({ error: 'Product not found' }); return; }
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 // DELETE /api/products/:id (soft delete)
-productsRouter.delete('/:id', authenticate, authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
+productsRouter.delete(
+  '/:id',
+  authenticate,
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const productId = parseInput(idSchema, req.params.id, 'INVALID_PRODUCT_ID');
+
     await prisma.product.update({
-      where: { id: req.params.id as string },
+      where: { id: productId },
       data: { isActive: false },
     });
     res.json({ message: 'Product deactivated' });
-  } catch (error: any) {
-    if (error.code === 'P2025') { res.status(404).json({ error: 'Product not found' }); return; }
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 export default { categories: categoriesRouter, products: productsRouter };
