@@ -214,10 +214,12 @@ class PaymentService {
       change = roundMoney(tendered - payment.amount);
     }
 
-    const updatedPayment = await prisma.$transaction(async (tx) => {
+    const { updatedPayment, orderSettled } = await prisma.$transaction(async (tx) => {
       const current = await tx.payment.findUnique({ where: { id: paymentId } });
       if (!current) throw notFound('Payment not found', 'PAYMENT_NOT_FOUND');
-      if (current.status === 'PAID') return current;
+      if (current.status === 'PAID') {
+        return { updatedPayment: current, orderSettled: false };
+      }
 
       const updated = await tx.payment.update({
         where: { id: paymentId },
@@ -230,8 +232,22 @@ class PaymentService {
         },
       });
 
-      await tx.order.update({ where: { id: payment.orderId }, data: { status: 'PAID' } });
-      return updated;
+      // A prepaid self-order can be paid online while still PENDING/COOKING.
+      // Only settle the order once it is served (or explicitly awaiting
+      // payment); otherwise it would disappear from the kitchen/waiter queues.
+      // Serving later closes it as PAID because the payment is already PAID.
+      const order = await tx.order.findUnique({
+        where: { id: current.orderId },
+        select: { status: true },
+      });
+      const shouldSettleOrder =
+        order?.status === 'SERVED' || order?.status === 'PAYMENT_PENDING';
+
+      if (shouldSettleOrder) {
+        await tx.order.update({ where: { id: current.orderId }, data: { status: 'PAID' } });
+      }
+
+      return { updatedPayment: updated, orderSettled: shouldSettleOrder };
     });
 
     sseService.broadcast(
@@ -244,11 +260,14 @@ class PaymentService {
       },
       { targetBranchId: payment.order.branchId },
     );
-    sseService.broadcast(
-      'order:status_updated',
-      { orderId: payment.orderId, status: 'PAID' },
-      { targetBranchId: payment.order.branchId },
-    );
+
+    if (orderSettled) {
+      sseService.broadcast(
+        'order:status_updated',
+        { orderId: payment.orderId, status: 'PAID' },
+        { targetBranchId: payment.order.branchId },
+      );
+    }
 
     return updatedPayment;
   }
