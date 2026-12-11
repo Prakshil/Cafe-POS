@@ -1,33 +1,83 @@
-// @ts-nocheck
-import { Router, Request, Response } from 'express';
+import { Router, type Request, type Response } from 'express';
 import prisma from '../lib/prisma.js';
+import type { OrderStatus } from '../../prisma/generated/prisma/client.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorize } from '../middleware/authorize.js';
 import { sessionRequired } from '../middleware/sessionRequired.js';
 import { ORDER_STATUS_TRANSITIONS, ITEM_STATUS_TRANSITIONS } from '../lib/constants.js';
 import { withUniqueOrderNumber } from '../lib/order-number.js';
+import { priceOrderItems } from '../lib/pricing.js';
 import sseService from '../services/sse.service.js';
+import { asyncHandler, badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
+import {
+  findAccessibleOrder,
+  assertBranchAccess,
+  getRequestedBranchId,
+  branchScope,
+} from '../lib/branch-access.js';
+import { orderStatusSchema, itemStatusSchema, parseInput } from '../lib/validation.js';
 import '../types/index.js';
 
 const router = Router();
-
 router.use(authenticate);
 
-// GET /api/orders — List orders with filters
-router.get('/', async (req: Request, res: Response) => {
-  try {
-    const { status, tableId, sessionId, waiterId, limit, branchId } = req.query;
-    const where: any = {};
-    if (status) where.status = Array.isArray(status) ? { in: status } : status;
-    if (tableId) where.tableId = tableId;
-    if (sessionId) where.sessionId = sessionId;
-    if (waiterId) where.waiterId = waiterId;
+const TERMINAL_STATUSES: OrderStatus[] = ['PAID', 'CANCELLED'];
+const POST_PAYMENT_STATUSES: OrderStatus[] = ['PAYMENT_PENDING', 'PAID', 'CANCELLED'];
 
-    if (branchId) {
-      where.branchId = branchId;
-    } else if (req.user!.role !== 'ADMIN' && req.user!.branchIds?.length > 0) {
-      where.branchId = { in: req.user!.branchIds };
+// Higher = further along the kitchen → service → payment pipeline.
+const ORDER_PROGRESS: Record<string, number> = {
+  CREATED: -1,
+  SENT: 0,
+  PENDING: 0,
+  COOKING: 1,
+  READY: 2,
+  SERVED: 3,
+};
+
+function param(value: string | string[]): string {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+/** Derive an order-level status from its item statuses. */
+function deriveOrderStatus(items: Array<{ itemStatus: string }>): 'PENDING' | 'COOKING' | 'READY' | 'SERVED' {
+  if (items.length === 0) return 'PENDING';
+  const statuses = items.map((item) => item.itemStatus);
+
+  if (statuses.every((status) => status === 'SERVED')) return 'SERVED';
+  if (statuses.every((status) => status === 'READY' || status === 'SERVED')) return 'READY';
+  if (statuses.some((status) => status === 'COOKING' || status === 'READY' || status === 'SERVED')) {
+    return 'COOKING';
+  }
+  return 'PENDING';
+}
+
+function clampLimit(raw: unknown, fallback = 100): number {
+  const parsed = parseInt(String(raw ?? ''), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(200, Math.max(1, parsed));
+}
+
+// GET /api/orders — List orders with filters, scoped to the caller's branches.
+router.get(
+  '/',
+  asyncHandler(async (req: Request, res: Response) => {
+    const where: Record<string, unknown> = {};
+
+    if (req.query.status) {
+      const raw = Array.isArray(req.query.status) ? req.query.status : [req.query.status];
+      const statuses = raw
+        .flatMap((value) => String(value).split(','))
+        .map((value) => value.trim())
+        .filter(Boolean);
+      if (statuses.length > 0) where.status = { in: statuses };
     }
+
+    for (const key of ['tableId', 'sessionId', 'waiterId'] as const) {
+      const value = req.query[key];
+      if (typeof value === 'string' && value.trim()) where[key] = value.trim();
+    }
+
+    Object.assign(where, branchScope(req, getRequestedBranchId(req) ?? null));
 
     const orders = await prisma.order.findMany({
       where,
@@ -38,20 +88,21 @@ router.get('/', async (req: Request, res: Response) => {
         payment: true,
       },
       orderBy: { createdAt: 'desc' },
-      take: limit ? parseInt(limit as string) : 100,
+      take: clampLimit(req.query.limit),
     });
 
     res.json(orders);
-  } catch (error) {
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-// GET /api/orders/:id — Get single order
-router.get('/:id', async (req: Request, res: Response) => {
-  try {
+// GET /api/orders/:id — Get a single order.
+router.get(
+  '/:id',
+  asyncHandler(async (req: Request, res: Response) => {
+    const base = await findAccessibleOrder(req, param(req.params.id));
+
     const order = await prisma.order.findUnique({
-      where: { id: req.params.id as string },
+      where: { id: base.id },
       include: {
         items: { include: { product: { select: { id: true, imageUrl: true } } } },
         table: true,
@@ -60,139 +111,131 @@ router.get('/:id', async (req: Request, res: Response) => {
       },
     });
 
-    if (!order) { res.status(404).json({ error: 'Order not found' }); return; }
     res.json(order);
-  } catch (error) {
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-// POST /api/orders — Create new order (waiter only, session required)
-router.post('/', authorize('WAITER', 'ADMIN'), sessionRequired, async (req: Request, res: Response) => {
-  try {
-    const { tableId, items, notes } = req.body;
-
-    if (!tableId || !items || !items.length) {
-      res.status(400).json({ error: 'tableId and items are required' });
-      return;
+// POST /api/orders — Create an order and send it straight to the kitchen.
+router.post(
+  '/',
+  authorize('WAITER', 'ADMIN'),
+  sessionRequired,
+  asyncHandler(async (req: Request, res: Response) => {
+    const tableId = typeof req.body?.tableId === 'string' ? req.body.tableId.trim() : '';
+    if (!tableId) throw badRequest('tableId is required', 'TABLE_REQUIRED');
+    if (!Array.isArray(req.body?.items) || req.body.items.length === 0) {
+      throw badRequest('At least one order item is required', 'ITEMS_REQUIRED');
     }
 
-    // Fetch products to snapshot prices
-    const productIds = items.map((i: any) => i.productId);
-    const products = await prisma.product.findMany({
-      where: { id: { in: productIds } },
-      include: { variants: true, toppings: true },
+    const rawNotes = req.body?.notes;
+    let notes: string | null = null;
+    if (rawNotes !== undefined && rawNotes !== null && rawNotes !== '') {
+      if (typeof rawNotes !== 'string') throw badRequest('notes must be text', 'INVALID_NOTES');
+      notes = rawNotes.trim().slice(0, 1000);
+    }
+
+    const session = req.activeSession!;
+
+    const table = await prisma.table.findUnique({
+      where: { id: tableId },
+      include: { floor: { select: { id: true, branchId: true } } },
     });
-    const productMap = new Map(products.map((p: any) => [p.id, p]));
+    if (!table) throw notFound('Table not found', 'TABLE_NOT_FOUND');
+    if (!table.isActive) throw badRequest('Table is not active', 'TABLE_INACTIVE');
+    if (table.floor.branchId !== session.branchId) {
+      throw forbidden('Table does not belong to the selected branch', 'BRANCH_MISMATCH');
+    }
 
-    // Build order items with snapshotted data
-    const orderItems = items.map((item: any) => {
-      const product = productMap.get(item.productId) as any;
-      if (!product) throw Object.assign(new Error(`Product ${item.productId} not found`), { status: 400 });
-
-      let unitPrice = product.price;
-
-      // Add variant extra prices
-      const selectedVariants = item.variants || [];
-      selectedVariants.forEach((v: any) => {
-        if (v.extraPrice) unitPrice += v.extraPrice;
-      });
-
-      // Add topping prices
-      const selectedToppings = item.toppings || [];
-      selectedToppings.forEach((t: any) => {
-        if (t.price) unitPrice += t.price;
-      });
-
-      const quantity = item.quantity || 1;
-      const subtotal = unitPrice * quantity;
-      
-      const taxPercent = product.taxPercent || 0;
-      const taxAmount = subtotal * (taxPercent / 100);
-
-      return {
-        productId: product.id,
-        name: product.name,
-        unitPrice,
-        quantity,
-        variants: selectedVariants.length > 0 ? selectedVariants : undefined,
-        toppings: selectedToppings.length > 0 ? selectedToppings : undefined,
-        subtotal,
-        taxPercent,
-        taxAmount,
-      };
+    const existingOrder = await prisma.order.findFirst({
+      where: { tableId: table.id, status: { notIn: TERMINAL_STATUSES } },
+      select: { id: true, orderNumber: true },
     });
+    if (existingOrder) {
+      throw conflict(
+        `Table T${table.number} already has an active order (${existingOrder.orderNumber})`,
+        'TABLE_OCCUPIED',
+      );
+    }
+
+    // Re-price everything server-side; client prices are never trusted.
+    const pricing = await priceOrderItems(req.body.items);
+
+    const orderItems = pricing.items.map((item) => ({
+      productId: item.productId,
+      name: item.name,
+      unitPrice: item.unitPrice,
+      quantity: item.quantity,
+      variants: item.variants ?? undefined,
+      toppings: item.toppings ?? undefined,
+      subtotal: item.subtotal,
+      taxPercent: item.taxPercent,
+      taxAmount: item.taxAmount,
+      itemStatus: 'PENDING' as const,
+    }));
 
     const order = await withUniqueOrderNumber((orderNumber) =>
       prisma.order.create({
         data: {
           orderNumber,
-          tableId,
+          status: 'PENDING',
+          tableId: table.id,
           waiterId: req.user!.userId,
-          sessionId: req.activeSession!.id,
-          branchId: req.activeSession!.branchId,
+          sessionId: session.id,
+          branchId: session.branchId,
           notes,
-          items: { create: orderItems },
+          items: { create: orderItems as never },
         },
         include: {
           items: true,
           table: { select: { id: true, number: true } },
           waiter: { select: { id: true, name: true } },
         },
-      })
+      }),
     );
 
-    // Broadcast to kitchen and cashier
-    sseService.broadcast('order:created', { order }, {
-      targetRoles: ['KITCHEN', 'CASHIER', 'ADMIN'],
-    });
+    sseService.broadcast(
+      'order:created',
+      { order },
+      { targetRoles: ['KITCHEN', 'CASHIER', 'ADMIN', 'WAITER'], targetBranchId: order.branchId },
+    );
 
     res.status(201).json(order);
-  } catch (error: any) {
-    if (error.status) { res.status(error.status).json({ error: error.message }); return; }
-    console.error('Create order error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-// PATCH /api/orders/:id/status — Update order status
-router.patch('/:id/status', async (req: Request, res: Response) => {
-  try {
-    const { status: newStatus } = req.body;
-    const orderId = req.params.id as string;
+// PATCH /api/orders/:id/status — Advance the order status directly.
+router.patch(
+  '/:id/status',
+  asyncHandler(async (req: Request, res: Response) => {
+    const orderId = param(req.params.id);
+    const newStatus = parseInput(orderStatusSchema, req.body?.status, 'INVALID_STATUS');
 
-    const order = await prisma.order.findUnique({ where: { id: orderId } });
-    if (!order) { res.status(404).json({ error: 'Order not found' }); return; }
+    const order = await findAccessibleOrder(req, orderId);
 
-    // Check valid transition
     const validTransitions = ORDER_STATUS_TRANSITIONS[order.status];
     if (!validTransitions) {
-      res.status(400).json({ error: `No transitions from ${order.status}`, code: 'INVALID_TRANSITION' });
-      return;
+      throw badRequest(`No transitions are allowed from ${order.status}`, 'INVALID_TRANSITION');
     }
 
-    const transition = validTransitions.find(t => t.next === newStatus);
+    const transition = validTransitions.find((entry) => entry.next === newStatus);
     if (!transition) {
-      res.status(400).json({
-        error: `Invalid transition: ${order.status} → ${newStatus}`,
-        code: 'INVALID_TRANSITION',
-        validTransitions: validTransitions.map(t => t.next),
-      });
-      return;
+      throw badRequest(
+        `Invalid transition: ${order.status} → ${newStatus}`,
+        'INVALID_TRANSITION',
+        { validTransitions: validTransitions.map((entry) => entry.next) },
+      );
     }
 
-    // Check role permission
     if (!transition.roles.includes(req.user!.role)) {
-      res.status(403).json({
-        error: `Role ${req.user!.role} cannot perform ${order.status} → ${newStatus}`,
-        code: 'FORBIDDEN',
-      });
-      return;
+      throw forbidden(
+        `Role ${req.user!.role} cannot perform ${order.status} → ${newStatus}`,
+        'FORBIDDEN',
+      );
     }
 
     const updated = await prisma.order.update({
-      where: { id: orderId },
-      data: { status: newStatus as any },
+      where: { id: order.id },
+      data: { status: newStatus },
       include: {
         items: true,
         table: { select: { id: true, number: true } },
@@ -200,170 +243,198 @@ router.patch('/:id/status', async (req: Request, res: Response) => {
       },
     });
 
-    sseService.broadcast('order:status_updated', {
-      orderId,
-      status: newStatus,
-      order: updated,
-    });
+    sseService.broadcast(
+      'order:status_updated',
+      { orderId: order.id, status: newStatus, order: updated },
+      { targetBranchId: updated.branchId },
+    );
 
     if (newStatus === 'READY') {
-      sseService.broadcast('order:ready_to_serve', {
-        orderId,
-        orderNumber: updated.orderNumber,
-        tableNumber: updated.table?.number,
-        message: `Order #${updated.orderNumber} for Table ${updated.table?.number} is Ready to Serve`,
-      }, {
-        targetRoles: ['KITCHEN', 'WAITER', 'ADMIN', 'CASHIER'],
-      });
+      sseService.broadcast(
+        'order:ready_to_serve',
+        {
+          orderId: order.id,
+          orderNumber: updated.orderNumber,
+          tableNumber: updated.table?.number,
+          message: `Order #${updated.orderNumber} for Table ${updated.table?.number} is Ready to Serve`,
+        },
+        { targetRoles: ['KITCHEN', 'WAITER', 'ADMIN', 'CASHIER'], targetBranchId: updated.branchId },
+      );
     }
 
     res.json(updated);
-  } catch (error) {
-    console.error('Update order status error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-// PATCH /api/orders/:id/items/status — Update item statuses
-router.patch('/:id/items/status', async (req: Request, res: Response) => {
-  try {
-    const { itemIds, status } = req.body;
-    if (!itemIds || !Array.isArray(itemIds) || !status) {
-      res.status(400).json({ error: 'itemIds array and status are required' });
-      return;
+// PATCH /api/orders/:id/items/status — Advance individual kitchen items.
+router.patch(
+  '/:id/items/status',
+  asyncHandler(async (req: Request, res: Response) => {
+    const orderId = param(req.params.id);
+    const rawItemIds = req.body?.itemIds;
+
+    if (!Array.isArray(rawItemIds) || rawItemIds.length === 0) {
+      throw badRequest('itemIds must be a non-empty array', 'ITEMS_REQUIRED');
     }
+    const itemIds = [...new Set(
+      rawItemIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).map((id) => id.trim()),
+    )];
+    if (itemIds.length === 0) throw badRequest('itemIds must contain at least one id', 'ITEMS_REQUIRED');
 
-    const orderId = req.params.id as string;
+    const targetStatus = parseInput(itemStatusSchema, req.body?.status, 'INVALID_STATUS');
 
-    // Check transition validity for at least one item (lazy validation, usually UI enforces this)
-    const validTransitions = Object.values(ITEM_STATUS_TRANSITIONS).flat();
-    const isAllowed = validTransitions.some(t => t.next === status && t.roles.includes(req.user!.role));
-    if (!isAllowed) {
-      res.status(403).json({ error: `Role ${req.user!.role} cannot transition to ${status}`, code: 'FORBIDDEN' });
-      return;
-    }
-
-    // Update items
-    await prisma.orderItem.updateMany({
-      where: { id: { in: itemIds }, orderId },
-      data: { itemStatus: status as any },
-    });
-
-    // Auto-compute order status
-    const allItems = await prisma.orderItem.findMany({ where: { orderId } });
-    let newOrderStatus = undefined;
-
-    const statuses = allItems.map((i: any) => i.itemStatus);
-    const hasCooking = statuses.includes('COOKING');
-    const allServed = statuses.length > 0 && statuses.every((s: any) => s === 'SERVED');
-    const allReadyOrServed = statuses.length > 0 && statuses.every((s: any) => s === 'READY' || s === 'SERVED');
-
-    if (hasCooking) newOrderStatus = 'COOKING';
-    else if (allServed) newOrderStatus = 'SERVED';
-    else if (allReadyOrServed) newOrderStatus = 'READY';
-    else newOrderStatus = 'PENDING'; // Or we could keep the current logic, basically fallback
-
-    let order = await prisma.order.findUnique({
+    const order = await prisma.order.findUnique({
       where: { id: orderId },
-      include: { table: { select: { number: true } } },
+      include: { items: true, table: { select: { number: true } } },
     });
-    if (order && newOrderStatus && order.status !== newOrderStatus && !['PAYMENT_PENDING', 'PAID', 'CANCELLED'].includes(order.status)) {
-      order = await prisma.order.update({
-        where: { id: orderId },
-        data: { status: newOrderStatus as any },
-        include: {
-          table: { select: { number: true } },
+    if (!order) throw notFound('Order not found', 'ORDER_NOT_FOUND');
+    assertBranchAccess(req, order.branchId);
+
+    if (TERMINAL_STATUSES.includes(order.status)) {
+      throw conflict(`Order is already ${order.status}`, 'ORDER_CLOSED');
+    }
+
+    const requestedItems = order.items.filter((item) => itemIds.includes(item.id));
+    if (requestedItems.length === 0) {
+      throw badRequest('None of the supplied items belong to this order', 'ITEM_NOT_IN_ORDER');
+    }
+
+    // Validate every item transition before writing anything.
+    const itemsToUpdate: string[] = [];
+    for (const item of requestedItems) {
+      if (item.itemStatus === targetStatus) continue; // idempotent no-op
+
+      const allowed = ITEM_STATUS_TRANSITIONS[item.itemStatus]?.find((t) => t.next === targetStatus);
+      if (!allowed || !allowed.roles.includes(req.user!.role)) {
+        throw conflict(
+          `Cannot move item "${item.name}" from ${item.itemStatus} to ${targetStatus}`,
+          'INVALID_TRANSITION',
+        );
+      }
+      itemsToUpdate.push(item.id);
+    }
+
+    if (itemsToUpdate.length > 0) {
+      await prisma.orderItem.updateMany({
+        where: { id: { in: itemsToUpdate }, orderId: order.id },
+        data: {
+          itemStatus: targetStatus,
+          ...(targetStatus === 'SERVED' ? { isDone: true } : {}),
         },
       });
-      sseService.broadcast('order:status_updated', {
-        orderId,
-        status: newOrderStatus,
-        order,
-      });
-
-      if (newOrderStatus === 'READY') {
-        sseService.broadcast('order:ready_to_serve', {
-          orderId,
-          orderNumber: order.orderNumber,
-          tableNumber: order.table?.number,
-          message: `Order #${order.orderNumber} for Table ${order.table?.number} is Ready to Serve`,
-        }, {
-          targetRoles: ['WAITER', 'ADMIN', 'CASHIER'],
-        });
-      }
     }
 
-    if (order && allReadyOrServed && ['PAYMENT_PENDING', 'PAID'].includes(order.status)) {
-      sseService.broadcast('order:ready_to_serve', {
-        orderId,
-        orderNumber: order.orderNumber,
-        tableNumber: order.table?.number,
-        message: `Order #${order.orderNumber} for Table ${order.table?.number} is Ready to Serve`,
-      }, {
-        targetRoles: ['KITCHEN', 'WAITER', 'ADMIN', 'CASHIER'],
-      });
-    }
-
-    sseService.broadcast('order:items_updated', {
-      orderId,
-      itemIds,
-      status,
+    const items = await prisma.orderItem.findMany({
+      where: { orderId: order.id },
+      select: { itemStatus: true },
     });
+    const derived = deriveOrderStatus(items);
 
-    res.json({ success: true, orderStatus: order?.status });
-  } catch (error) {
-    console.error('Update item status error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+    let currentStatus: OrderStatus = order.status;
+    const currentRank = ORDER_PROGRESS[currentStatus];
+    const derivedRank = ORDER_PROGRESS[derived];
 
-// PATCH /api/orders/:id/transfer — Transfer order to another table
-router.patch('/:id/transfer', authorize('WAITER', 'ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const { newTableId } = req.body;
-    const orderId = req.params.id as string;
-
-    if (!newTableId) {
-      res.status(400).json({ error: 'newTableId is required' });
-      return;
-    }
-
-    // Start transaction to ensure atomicity
-    const result = await prisma.$transaction(async (tx) => {
-      // 1. Get the order and current items
-      const order = await tx.order.findUnique({
-        where: { id: orderId },
-        include: { table: true },
-      });
-
-      if (!order) throw Object.assign(new Error('Order not found'), { status: 404 });
-      if (['PAID', 'CANCELLED'].includes(order.status)) {
-        throw Object.assign(new Error('Cannot transfer a completed or cancelled order'), { status: 400 });
+    // Never regress a kitchen/service status (e.g. READY → COOKING) and never
+    // touch orders that are already in a payment or terminal state.
+    if (
+      !POST_PAYMENT_STATUSES.includes(currentStatus) &&
+      currentRank !== undefined &&
+      derivedRank !== undefined &&
+      derivedRank > currentRank
+    ) {
+      // A prepaid order has already been settled online; once its last item is
+      // served there is nothing left to bill, so close it as PAID.
+      let nextStatus: OrderStatus = derived;
+      if (derived === 'SERVED') {
+        const payment = await prisma.payment.findUnique({
+          where: { orderId: order.id },
+          select: { status: true },
+        });
+        if (payment?.status === 'PAID') nextStatus = 'PAID';
       }
 
-      // 2. Verify new table exists and is not occupied
-      const newTable = await tx.table.findUnique({
-        where: { id: newTableId },
+      const updated = await prisma.order.update({
+        where: { id: order.id },
+        data: { status: nextStatus },
+        include: { items: true, table: { select: { id: true, number: true } } },
       });
+      currentStatus = updated.status;
 
-      if (!newTable) throw Object.assign(new Error('Target table not found'), { status: 404 });
-      if (!newTable.isActive) throw Object.assign(new Error('Target table is inactive'), { status: 400 });
+      sseService.broadcast(
+        'order:status_updated',
+        { orderId: order.id, status: nextStatus, order: updated },
+        { targetBranchId: order.branchId },
+      );
 
+      if (derived === 'READY') {
+        sseService.broadcast(
+          'order:ready_to_serve',
+          {
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            tableNumber: order.table?.number,
+            message: `Order #${order.orderNumber} for Table ${order.table?.number} is Ready to Serve`,
+          },
+          { targetRoles: ['WAITER', 'ADMIN', 'CASHIER'], targetBranchId: order.branchId },
+        );
+      }
+    }
+
+    sseService.broadcast(
+      'order:items_updated',
+      { orderId: order.id, itemIds: itemsToUpdate, status: targetStatus },
+      { targetBranchId: order.branchId },
+    );
+
+    res.json({ success: true, orderStatus: currentStatus, updatedItems: itemsToUpdate.length });
+  }),
+);
+
+// PATCH /api/orders/:id/transfer — Move an order to another table.
+router.patch(
+  '/:id/transfer',
+  authorize('WAITER', 'ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const orderId = param(req.params.id);
+    const newTableId = typeof req.body?.newTableId === 'string' ? req.body.newTableId.trim() : '';
+    if (!newTableId) throw badRequest('newTableId is required', 'TABLE_REQUIRED');
+
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: { table: true },
+    });
+    if (!order) throw notFound('Order not found', 'ORDER_NOT_FOUND');
+    assertBranchAccess(req, order.branchId);
+
+    if (TERMINAL_STATUSES.includes(order.status)) {
+      throw conflict('Cannot transfer a completed or cancelled order', 'ORDER_CLOSED');
+    }
+
+    const newTable = await prisma.table.findUnique({
+      where: { id: newTableId },
+      include: { floor: { select: { branchId: true } } },
+    });
+    if (!newTable) throw notFound('Target table not found', 'TABLE_NOT_FOUND');
+    if (!newTable.isActive) throw badRequest('Target table is inactive', 'TABLE_INACTIVE');
+    if (newTable.floor.branchId !== order.branchId) {
+      throw badRequest('Cannot transfer an order to a table in another branch', 'BRANCH_MISMATCH');
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
       const occupied = await tx.order.findFirst({
         where: {
           tableId: newTableId,
-          status: { notIn: ['PAID', 'CANCELLED'] },
-          id: { not: orderId }, // Just in case
+          status: { notIn: TERMINAL_STATUSES },
+          id: { not: order.id },
         },
+        select: { id: true },
       });
-
       if (occupied) {
-        throw Object.assign(new Error(`Table T${newTable.number} is already occupied`), { status: 409 });
+        throw conflict(`Table T${newTable.number} is already occupied`, 'TABLE_OCCUPIED');
       }
 
-      // 3. Perform transfer
       const updatedOrder = await tx.order.update({
-        where: { id: orderId },
+        where: { id: order.id },
         data: { tableId: newTableId },
         include: {
           items: true,
@@ -375,51 +446,65 @@ router.patch('/:id/transfer', authorize('WAITER', 'ADMIN'), async (req: Request,
       return { updatedOrder, oldTableId: order.tableId, oldTableNumber: order.table.number };
     });
 
-    // 4. Broadcast updates
-    sseService.broadcast('order:transferred', {
-      orderId: result.updatedOrder.id,
-      oldTableId: result.oldTableId,
-      newTableId: newTableId,
-      order: result.updatedOrder,
-    });
-
-    sseService.broadcast('floor:table_updated', {
-      tableId: result.oldTableId,
-      isOccupied: false,
-    });
-
-    sseService.broadcast('floor:table_updated', {
-      tableId: newTableId,
-      isOccupied: true,
-    });
+    sseService.broadcast(
+      'order:transferred',
+      {
+        orderId: result.updatedOrder.id,
+        oldTableId: result.oldTableId,
+        newTableId,
+        order: result.updatedOrder,
+      },
+      { targetBranchId: order.branchId },
+    );
+    sseService.broadcast(
+      'floor:table_updated',
+      { tableId: result.oldTableId, isOccupied: false },
+      { targetBranchId: order.branchId },
+    );
+    sseService.broadcast(
+      'floor:table_updated',
+      { tableId: newTableId, isOccupied: true },
+      { targetBranchId: order.branchId },
+    );
 
     res.json(result.updatedOrder);
-  } catch (error: any) {
-    if (error.status) {
-      res.status(error.status).json({ error: error.message });
-      return;
+  }),
+);
+
+// DELETE /api/orders/:id — Delete an untouched incoming order.
+router.delete(
+  '/:id',
+  authorize('WAITER', 'ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const orderId = param(req.params.id);
+
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: { items: true, payment: { select: { id: true } } },
+    });
+    if (!order) throw notFound('Order not found', 'ORDER_NOT_FOUND');
+    assertBranchAccess(req, order.branchId);
+
+    if (!['CREATED', 'PENDING'].includes(order.status)) {
+      throw conflict('Only new orders that have not entered the kitchen can be deleted', 'ORDER_IN_PROGRESS');
     }
-    console.error('Transfer order error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-// DELETE /api/orders/:id — Delete order (only if CREATED)
-router.delete('/:id', authorize('WAITER', 'ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const order = await prisma.order.findUnique({ where: { id: req.params.id as string } });
-    if (!order) { res.status(404).json({ error: 'Order not found' }); return; }
-
-    if (order.status !== 'CREATED') {
-      res.status(400).json({ error: 'Can only delete orders in CREATED status' });
-      return;
+    if (order.payment) {
+      throw conflict('Cannot delete an order that already has a payment', 'PAYMENT_EXISTS');
+    }
+    if (order.items.some((item) => item.itemStatus !== 'PENDING')) {
+      throw conflict('Cannot delete an order that the kitchen has started', 'ORDER_IN_PROGRESS');
     }
 
-    await prisma.order.delete({ where: { id: req.params.id as string } });
+    await prisma.order.delete({ where: { id: order.id } });
+
+    sseService.broadcast(
+      'order:status_updated',
+      { orderId: order.id, status: 'CANCELLED', deleted: true },
+      { targetBranchId: order.branchId },
+    );
+
     res.json({ message: 'Order deleted' });
-  } catch (error) {
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 export default router;

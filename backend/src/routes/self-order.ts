@@ -1,22 +1,44 @@
-import { Router, Request, Response } from 'express';
+import { Router, type Request, type Response } from 'express';
 import jwt from 'jsonwebtoken';
 import prisma from '../lib/prisma.js';
 import sseService from '../services/sse.service.js';
 import { withFallbackProductImages } from '../services/product-image.service.js';
 import { withUniqueOrderNumber } from '../lib/order-number.js';
+import { priceOrderItems, totalFromItems } from '../lib/pricing.js';
+import { demoPaymentsEnabled } from '../services/payment.service.js';
+import { asyncHandler, badRequest, conflict, notFound, unauthorized } from '../lib/errors.js';
+import type { OrderStatus } from '../../prisma/generated/prisma/client.js';
 
 const router = Router();
 
-const ACTIVE_ORDER_STATUSES = ['CREATED', 'SENT', 'PENDING', 'COOKING', 'READY', 'SERVED', 'PAYMENT_PENDING'] as const;
-const TRACK_SECRET = process.env.SELF_ORDER_TRACK_SECRET || process.env.JWT_ACCESS_SECRET || 'dev-self-order-secret';
+const ACTIVE_ORDER_STATUSES: OrderStatus[] = [
+  'CREATED',
+  'SENT',
+  'PENDING',
+  'COOKING',
+  'READY',
+  'SERVED',
+  'PAYMENT_PENDING',
+];
+const TRACK_SECRET =
+  process.env.SELF_ORDER_TRACK_SECRET || process.env.JWT_ACCESS_SECRET || 'dev-self-order-secret';
 const IDEMPOTENCY_TTL_MS = 5 * 60 * 1000;
+const PAY_MODES = ['PAY_AT_COUNTER', 'PREPAID_UPI'] as const;
+type PayMode = (typeof PAY_MODES)[number];
 
-function paramOrderId(raw: string | string[] | undefined): string | undefined {
-  if (raw === undefined) return undefined;
-  return Array.isArray(raw) ? raw[0] : raw;
+interface CustomerMeta {
+  source?: string;
+  customerName?: string;
+  customerPhone?: string;
+  payMode?: PayMode;
+  customerNotes?: string | null;
+  createdAt?: string;
 }
 
-const idempotencyCache = new Map<string, { orderId: string; trackingToken: string; expiresAt: number }>();
+const idempotencyCache = new Map<
+  string,
+  { orderId: string; trackingToken: string; expiresAt: number }
+>();
 
 function cleanupIdempotencyCache() {
   const now = Date.now();
@@ -25,12 +47,27 @@ function cleanupIdempotencyCache() {
   }
 }
 
+function param(value: string | string[] | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  return Array.isArray(value) ? value[0] : value;
+}
+
 function signTrackingToken(orderId: string, phone: string) {
   return jwt.sign({ orderId, phone }, TRACK_SECRET, { expiresIn: '4h' });
 }
 
 function verifyTrackingToken(token: string) {
   return jwt.verify(token, TRACK_SECRET) as { orderId: string; phone: string };
+}
+
+function parseCustomerMeta(notes: string | null): CustomerMeta {
+  if (!notes) return {};
+  try {
+    const parsed = JSON.parse(notes);
+    return parsed && typeof parsed === 'object' ? (parsed as CustomerMeta) : {};
+  } catch {
+    return {};
+  }
 }
 
 function mapCustomerStatus(status: string) {
@@ -47,42 +84,125 @@ function estimateMinutes(status: string) {
   return 15;
 }
 
-async function getActiveSession() {
-  return prisma.posSession.findFirst({
-    where: { isActive: true },
-    select: { id: true, openedAt: true, isActive: true, branchId: true },
-  });
+function normalizePhone(raw: unknown): string {
+  if (typeof raw !== 'string') throw badRequest('Phone number is required', 'PHONE_REQUIRED');
+  const phone = raw.trim();
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length < 6 || digits.length > 15) {
+    throw badRequest('Enter a valid phone number', 'INVALID_PHONE');
+  }
+  return phone.slice(0, 24);
 }
 
-async function getDefaultWaiterId() {
+function normalizeName(raw: unknown): string {
+  if (typeof raw !== 'string') throw badRequest('Name is required', 'NAME_REQUIRED');
+  const name = raw.trim();
+  if (!name) throw badRequest('Name is required', 'NAME_REQUIRED');
+  return name.slice(0, 80);
+}
+
+/** Load a table and the active session for the branch it belongs to. */
+async function resolveTableSession(tableId: string) {
+  const table = await prisma.table.findUnique({
+    where: { id: tableId },
+    include: { floor: { select: { id: true, name: true, branchId: true } } },
+  });
+
+  if (!table || !table.isActive) {
+    throw notFound('Table not found or inactive', 'TABLE_NOT_FOUND');
+  }
+
+  const session = await prisma.posSession.findFirst({
+    where: { isActive: true, branchId: table.floor.branchId },
+    orderBy: { openedAt: 'desc' },
+    select: { id: true, openedAt: true, isActive: true, branchId: true, openedById: true },
+  });
+
+  if (!session) throw conflict('No active POS session for this table', 'SESSION_EXPIRED');
+
+  return { table, session };
+}
+
+async function findBranchWaiterId(branchId: string, fallbackUserId: string): Promise<string> {
   const waiter = await prisma.user.findFirst({
     where: {
       status: 'ACTIVE',
       role: { in: ['WAITER', 'ADMIN'] },
+      branches: { some: { id: branchId } },
     },
     orderBy: { createdAt: 'asc' },
     select: { id: true },
   });
-
-  return waiter?.id || null;
+  return waiter?.id ?? fallbackUserId;
 }
 
-async function getOrderTotalAmount(orderId: string) {
-  const items = await prisma.orderItem.findMany({
-    where: { orderId },
-    select: { subtotal: true },
-  });
-  return items.reduce((sum: number, item: { subtotal: number }) => sum + item.subtotal, 0);
+async function getPaymentConfig() {
+  return prisma.paymentConfig.findUnique({ where: { id: 'singleton' } });
 }
 
-router.get('/bootstrap', async (req: Request, res: Response) => {
+function buildUpiString(upiId: string, upiName: string, total: number, orderNumber: string) {
+  return `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(
+    upiName,
+  )}&am=${total}&cu=INR&tn=${encodeURIComponent(`Order-${orderNumber}`)}`;
+}
+
+/** Verify the tracking token in the query string and load the matching order. */
+async function authorizeTrackedOrder(req: Request, orderId: string) {
+  const token = typeof req.query.token === 'string' ? req.query.token : undefined;
+  if (!token) throw unauthorized('Tracking token is required', 'TOKEN_REQUIRED');
+
+  let payload: { orderId: string; phone: string };
   try {
-    const tableId = req.query.tableId as string | undefined;
-    const session = await getActiveSession();
+    payload = verifyTrackingToken(token);
+  } catch {
+    throw unauthorized('Invalid or expired tracking token', 'INVALID_TOKEN');
+  }
 
-    if (!session) {
-      res.status(409).json({ error: 'No active POS session', code: 'SESSION_EXPIRED' });
-      return;
+  if (payload.orderId !== orderId) {
+    throw unauthorized('Tracking token does not match order', 'TOKEN_MISMATCH');
+  }
+
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: {
+      items: true,
+      table: { select: { id: true, number: true } },
+      payment: true,
+    },
+  });
+  if (!order) throw notFound('Order not found', 'ORDER_NOT_FOUND');
+  return order;
+}
+
+// GET /api/self-order/bootstrap
+router.get(
+  '/bootstrap',
+  asyncHandler(async (req: Request, res: Response) => {
+    const tableId = typeof req.query.tableId === 'string' ? req.query.tableId : undefined;
+
+    let session: Awaited<ReturnType<typeof resolveTableSession>>['session'];
+    let requestedTable: (Awaited<ReturnType<typeof resolveTableSession>>['table'] & {
+      occupied: boolean;
+    }) | null = null;
+
+    if (tableId) {
+      const resolved = await resolveTableSession(tableId);
+      session = resolved.session;
+
+      const occupied = await prisma.order.count({
+        where: { tableId: resolved.table.id, status: { in: ACTIVE_ORDER_STATUSES } },
+      });
+      requestedTable = { ...resolved.table, occupied: occupied > 0 };
+    } else {
+      const firstSession = await prisma.posSession.findFirst({
+        where: { isActive: true },
+        orderBy: { openedAt: 'desc' },
+        select: { id: true, openedAt: true, isActive: true, branchId: true, openedById: true },
+      });
+      if (!firstSession) {
+        throw conflict('No active POS session', 'SESSION_EXPIRED');
+      }
+      session = firstSession;
     }
 
     const [categories, products, paymentConfig, tables] = await Promise.all([
@@ -99,13 +219,13 @@ router.get('/bootstrap', async (req: Request, res: Response) => {
           categoryId: true,
         },
       }),
-      prisma.paymentConfig.findUnique({ where: { id: 'singleton' } }),
+      getPaymentConfig(),
       prisma.table.findMany({
-        where: { isActive: true },
+        where: { isActive: true, floor: { branchId: session.branchId } },
         include: {
           floor: { select: { id: true, name: true } },
           orders: {
-            where: { status: { in: [...ACTIVE_ORDER_STATUSES] } },
+            where: { status: { in: ACTIVE_ORDER_STATUSES } },
             select: { id: true },
           },
         },
@@ -114,22 +234,18 @@ router.get('/bootstrap', async (req: Request, res: Response) => {
     ]);
 
     const availableTables = tables
-      .filter((t: any) => t.orders.length === 0)
-      .map((t: any) => ({
+      .filter((t) => t.orders.length === 0)
+      .map((t) => ({
         id: t.id,
         number: t.number,
         seats: t.seats,
         floorName: t.floor.name,
       }));
 
-    const requestedTable = tableId
-      ? tables.find((t: any) => t.id === tableId) || null
-      : null;
-
-    const enrichedProducts = await withFallbackProductImages(products as any);
+    const enrichedProducts = await withFallbackProductImages(products);
 
     res.json({
-      session,
+      session: { id: session.id, openedAt: session.openedAt, branchId: session.branchId },
       categories,
       products: enrichedProducts,
       paymentConfig: paymentConfig || {
@@ -145,162 +261,142 @@ router.get('/bootstrap', async (req: Request, res: Response) => {
             number: requestedTable.number,
             seats: requestedTable.seats,
             floorName: requestedTable.floor.name,
-            occupied: requestedTable.orders.length > 0,
+            occupied: requestedTable.occupied,
           }
         : null,
       availableTables,
     });
-  } catch (error) {
-    console.error('Self-order bootstrap error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-router.post('/orders', async (req: Request, res: Response) => {
-  try {
+// POST /api/self-order/orders — Place a self-order from a table.
+router.post(
+  '/orders',
+  asyncHandler(async (req: Request, res: Response) => {
     cleanupIdempotencyCache();
 
-    const { name, phone, tableId, items, notes, paymentOption } = req.body as {
-      name: string;
-      phone: string;
-      tableId: string;
-      items: Array<{ productId: string; quantity?: number; variants?: any[]; toppings?: any[] }>;
-      notes?: string;
-      paymentOption?: 'PAY_AT_COUNTER' | 'PREPAID_UPI';
-    };
-
-    if (!name || !phone || !tableId || !Array.isArray(items) || items.length === 0) {
-      res.status(400).json({ error: 'name, phone, tableId and items are required' });
-      return;
+    const name = normalizeName(req.body?.name);
+    const phone = normalizePhone(req.body?.phone);
+    const tableId = typeof req.body?.tableId === 'string' ? req.body.tableId.trim() : '';
+    if (!tableId) throw badRequest('tableId is required', 'TABLE_REQUIRED');
+    if (!Array.isArray(req.body?.items) || req.body.items.length === 0) {
+      throw badRequest('At least one item is required', 'ITEMS_REQUIRED');
     }
+
+    const payMode: PayMode = PAY_MODES.includes(req.body?.paymentOption)
+      ? (req.body.paymentOption as PayMode)
+      : 'PAY_AT_COUNTER';
+
+    const rawNotes = req.body?.notes;
+    const customerNotes =
+      typeof rawNotes === 'string' && rawNotes.trim() ? rawNotes.trim().slice(0, 500) : null;
 
     const idempotencyKey = req.header('x-idempotency-key');
     if (idempotencyKey && idempotencyCache.has(idempotencyKey)) {
       const cached = idempotencyCache.get(idempotencyKey)!;
-      const existingOrder = await prisma.order.findUnique({ where: { id: cached.orderId } });
-      if (existingOrder) {
+      const existing = await prisma.order.findUnique({ where: { id: cached.orderId } });
+      if (existing) {
         res.status(200).json({
-          orderId: existingOrder.id,
-          orderNumber: existingOrder.orderNumber,
+          orderId: existing.id,
+          orderNumber: existing.orderNumber,
           trackingToken: cached.trackingToken,
-          estimatedMinutes: estimateMinutes(existingOrder.status),
+          estimatedMinutes: estimateMinutes(existing.status),
           reused: true,
         });
         return;
       }
     }
 
-    const [activeSession, table, waiterId] = await Promise.all([
-      getActiveSession(),
-      prisma.table.findUnique({ where: { id: tableId } }),
-      getDefaultWaiterId(),
-    ]);
+    const { table, session } = await resolveTableSession(tableId);
+    const waiterId = await findBranchWaiterId(table.floor.branchId, session.openedById);
 
-    if (!activeSession) {
-      res.status(409).json({ error: 'No active POS session', code: 'SESSION_EXPIRED' });
-      return;
+    const pricing = await priceOrderItems(req.body.items);
+
+    const config = await getPaymentConfig();
+    if (payMode === 'PREPAID_UPI' && (!config?.upiEnabled || !config.upiId)) {
+      throw badRequest('Online UPI payment is not available. Please pay at the counter.', 'UPI_DISABLED');
     }
 
-    if (!table || !table.isActive) {
-      res.status(404).json({ error: 'Table not found or inactive', code: 'TABLE_NOT_FOUND' });
-      return;
-    }
-
-    if (!waiterId) {
-      res.status(409).json({ error: 'No active POS staff available', code: 'STAFF_UNAVAILABLE' });
-      return;
-    }
-
-    const occupiedOrders = await prisma.order.count({
-      where: {
-        tableId,
-        status: { in: [...ACTIVE_ORDER_STATUSES] },
-      },
-    });
-
-    if (occupiedOrders > 0) {
-      res.status(409).json({ error: 'Table is already occupied', code: 'TABLE_OCCUPIED' });
-      return;
-    }
-
-    const productIds = items.map((i) => i.productId);
-    const products = await prisma.product.findMany({
-      where: { id: { in: productIds }, isActive: true },
-      select: { id: true, name: true, price: true },
-    });
-
-    const productMap = new Map(products.map((p: any) => [p.id, p]));
-
-    const orderItems = items.map((item) => {
-      const product = productMap.get(item.productId) as any;
-      if (!product) {
-        throw Object.assign(new Error(`Invalid product: ${item.productId}`), { status: 400 });
-      }
-      const quantity = Math.max(1, item.quantity || 1);
-      const unitPrice = product.price;
-      return {
-        productId: product.id,
-        name: product.name,
-        unitPrice,
-        quantity,
-        variants: item.variants?.length ? item.variants : undefined,
-        toppings: item.toppings?.length ? item.toppings : undefined,
-        subtotal: unitPrice * quantity,
-      };
-    });
-
-    const customerMeta = {
+    const customerMeta: CustomerMeta = {
       source: 'SELF_ORDER',
       customerName: name,
       customerPhone: phone,
-      payMode: paymentOption || 'PAY_AT_COUNTER',
-      customerNotes: notes || null,
+      payMode,
+      customerNotes,
       createdAt: new Date().toISOString(),
     };
 
+    const orderItems = pricing.items.map((item) => ({
+      productId: item.productId,
+      name: item.name,
+      unitPrice: item.unitPrice,
+      quantity: item.quantity,
+      variants: item.variants ?? undefined,
+      toppings: item.toppings ?? undefined,
+      subtotal: item.subtotal,
+      taxPercent: item.taxPercent,
+      taxAmount: item.taxAmount,
+      itemStatus: 'PENDING' as const,
+    }));
+
     const created = await withUniqueOrderNumber((orderNumber) =>
-      prisma.order.create({
-        data: {
-          orderNumber,
-          status: 'SENT',
-          tableId,
-          waiterId,
-          sessionId: activeSession.id,
-          branchId: activeSession.branchId,
-          notes: JSON.stringify(customerMeta),
-          items: { create: orderItems },
-        },
-        include: {
-          items: true,
-          table: { select: { id: true, number: true } },
-        },
-      })
+      prisma.$transaction(async (tx) => {
+        const occupied = await tx.order.count({
+          where: { tableId: table.id, status: { in: ACTIVE_ORDER_STATUSES } },
+        });
+        if (occupied > 0) {
+          throw conflict('Table is already occupied', 'TABLE_OCCUPIED');
+        }
+
+        const order = await tx.order.create({
+          data: {
+            orderNumber,
+            status: 'PENDING',
+            tableId: table.id,
+            waiterId,
+            sessionId: session.id,
+            branchId: table.floor.branchId,
+            notes: JSON.stringify(customerMeta),
+            items: { create: orderItems as never },
+          },
+          include: {
+            items: true,
+            table: { select: { id: true, number: true } },
+          },
+        });
+
+        // Only prepaid orders get a payment intent up front. Pay-at-counter
+        // orders are billed later by a cashier.
+        if (payMode === 'PREPAID_UPI') {
+          const upiQrData = buildUpiString(
+            config!.upiId!,
+            config?.upiName ?? 'Café POS',
+            pricing.total,
+            order.orderNumber,
+          );
+          await tx.payment.create({
+            data: {
+              orderId: order.id,
+              method: 'UPI',
+              status: 'PENDING',
+              amount: pricing.total,
+              taxTotal: pricing.taxTotal,
+              upiQrData,
+            },
+          });
+        }
+
+        return order;
+      }),
     );
 
-    const orderTotal = created.items.reduce((sum: number, i: any) => sum + i.subtotal, 0);
-
-    // Always create a pending online payment for self-orders.
-    await prisma.payment.upsert({
-      where: { orderId: created.id },
-      update: {
-        method: 'UPI',
-        status: 'PENDING',
-        amount: orderTotal,
-        upiQrData: 'DUMMY_ONLINE_PAYMENT',
-      },
-      create: {
-        orderId: created.id,
-        method: 'UPI',
-        status: 'PENDING',
-        amount: orderTotal,
-        upiQrData: 'DUMMY_ONLINE_PAYMENT',
-      },
-    });
-
-    sseService.broadcast('order:created', { order: created }, { targetRoles: ['KITCHEN', 'CASHIER', 'ADMIN', 'WAITER'] });
+    sseService.broadcast(
+      'order:created',
+      { order: created },
+      { targetRoles: ['KITCHEN', 'CASHIER', 'ADMIN', 'WAITER'], targetBranchId: created.branchId },
+    );
 
     const trackingToken = signTrackingToken(created.id, phone);
-
     if (idempotencyKey) {
       idempotencyCache.set(idempotencyKey, {
         orderId: created.id,
@@ -314,61 +410,22 @@ router.post('/orders', async (req: Request, res: Response) => {
       orderNumber: created.orderNumber,
       table: created.table,
       status: created.status,
-      totalAmount: orderTotal,
+      totalAmount: pricing.total,
+      paymentOption: payMode,
       trackingToken,
       estimatedMinutes: estimateMinutes(created.status),
     });
-  } catch (error: any) {
-    if (error.status) {
-      res.status(error.status).json({ error: error.message });
-      return;
-    }
-    console.error('Self-order create error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-router.get('/orders/:orderId/status', async (req: Request, res: Response) => {
-  try {
-    const token = req.query.token as string;
-    const orderId = paramOrderId(req.params.orderId);
+// GET /api/self-order/orders/:orderId/status
+router.get(
+  '/orders/:orderId/status',
+  asyncHandler(async (req: Request, res: Response) => {
+    const orderId = param(req.params.orderId);
+    if (!orderId) throw badRequest('Order id required', 'ORDER_REQUIRED');
 
-    if (!orderId) {
-      res.status(400).json({ error: 'Order id required' });
-      return;
-    }
-
-    if (!token) {
-      res.status(401).json({ error: 'Tracking token is required' });
-      return;
-    }
-
-    let payload: { orderId: string; phone: string };
-    try {
-      payload = verifyTrackingToken(token);
-    } catch {
-      res.status(401).json({ error: 'Invalid or expired tracking token' });
-      return;
-    }
-
-    if (payload.orderId !== orderId) {
-      res.status(403).json({ error: 'Tracking token does not match order' });
-      return;
-    }
-
-    const order = await prisma.order.findUnique({
-      where: { id: orderId },
-      include: {
-        table: { select: { id: true, number: true } },
-        items: { select: { id: true, itemStatus: true, quantity: true, name: true } },
-        payment: { select: { status: true, method: true } },
-      },
-    });
-
-    if (!order) {
-      res.status(404).json({ error: 'Order not found' });
-      return;
-    }
+    const order = await authorizeTrackedOrder(req, orderId);
 
     res.json({
       orderId: order.id,
@@ -377,223 +434,181 @@ router.get('/orders/:orderId/status', async (req: Request, res: Response) => {
       status: order.status,
       customerStatus: mapCustomerStatus(order.status),
       estimatedMinutes: estimateMinutes(order.status),
-      payment: order.payment || null,
-      items: order.items,
+      payment: order.payment
+        ? { status: order.payment.status, method: order.payment.method }
+        : null,
+      items: order.items.map((item) => ({
+        id: item.id,
+        itemStatus: item.itemStatus,
+        quantity: item.quantity,
+        name: item.name,
+      })),
     });
-  } catch (error) {
-    console.error('Self-order status error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-router.get('/orders/:orderId/payment-intent', async (req: Request, res: Response) => {
-  try {
-    const token = req.query.token as string;
-    const orderId = paramOrderId(req.params.orderId);
+// GET /api/self-order/orders/:orderId/payment-intent
+router.get(
+  '/orders/:orderId/payment-intent',
+  asyncHandler(async (req: Request, res: Response) => {
+    const orderId = param(req.params.orderId);
+    if (!orderId) throw badRequest('Order id required', 'ORDER_REQUIRED');
 
-    if (!orderId) {
-      res.status(400).json({ error: 'Order id required' });
-      return;
+    const order = await authorizeTrackedOrder(req, orderId);
+    const meta = parseCustomerMeta(order.notes);
+
+    if (meta.payMode !== 'PREPAID_UPI') {
+      throw conflict('This order is paid at the counter', 'PAY_AT_COUNTER');
     }
 
-    if (!token) {
-      res.status(401).json({ error: 'Tracking token is required' });
-      return;
-    }
+    const { total, taxTotal } = totalFromItems(order.items);
+    let payment = order.payment;
 
-    let payload: { orderId: string; phone: string };
-    try {
-      payload = verifyTrackingToken(token);
-    } catch {
-      res.status(401).json({ error: 'Invalid or expired tracking token' });
-      return;
-    }
-
-    if (payload.orderId !== orderId) {
-      res.status(403).json({ error: 'Tracking token does not match order' });
-      return;
-    }
-
-    const order = await prisma.order.findUnique({
-      where: { id: orderId },
-      include: {
-        table: { select: { id: true, number: true } },
-        payment: true,
-      },
-    });
-
-    if (!order) {
-      res.status(404).json({ error: 'Order not found' });
-      return;
-    }
-
-    const totalAmount = order.payment?.amount ?? await getOrderTotalAmount(orderId);
-
-    if (!order.payment) {
-      await prisma.payment.create({
+    if (!payment) {
+      const config = await getPaymentConfig();
+      if (!config?.upiEnabled || !config.upiId) {
+        throw badRequest('Online UPI payment is not available. Please pay at the counter.', 'UPI_DISABLED');
+      }
+      payment = await prisma.payment.create({
         data: {
-          orderId,
+          orderId: order.id,
           method: 'UPI',
           status: 'PENDING',
-          amount: totalAmount,
-          upiQrData: 'DUMMY_ONLINE_PAYMENT',
+          amount: total,
+          taxTotal,
+          upiQrData: buildUpiString(
+            config.upiId,
+            config.upiName ?? 'Café POS',
+            total,
+            order.orderNumber,
+          ),
         },
       });
     }
-
-    const payment = await prisma.payment.findUnique({ where: { orderId } });
 
     res.json({
       orderId: order.id,
       orderNumber: order.orderNumber,
       table: order.table,
-      totalAmount,
-      paymentStatus: payment?.status || 'PENDING',
-      isPaid: payment?.status === 'PAID',
-      paymentMethod: payment?.method || 'UPI',
+      totalAmount: payment.amount,
+      paymentStatus: payment.status,
+      isPaid: payment.status === 'PAID',
+      paymentMethod: payment.method,
       paymentLabel: 'Online Payment',
+      demoMode: demoPaymentsEnabled(),
     });
-  } catch (error) {
-    console.error('Self-order payment intent error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-router.post('/orders/:orderId/pay', async (req: Request, res: Response) => {
-  try {
-    const orderId = paramOrderId(req.params.orderId);
-    if (!orderId) {
-      res.status(400).json({ error: 'Order id required' });
-      return;
+// POST /api/self-order/orders/:orderId/pay — Demo/sandbox online payment.
+router.post(
+  '/orders/:orderId/pay',
+  asyncHandler(async (req: Request, res: Response) => {
+    if (!demoPaymentsEnabled()) {
+      throw conflict(
+        'Online payment is not enabled. Please pay at the counter.',
+        'ONLINE_PAYMENT_DISABLED',
+      );
     }
 
-    const { token, payerName, upiId } = req.body as {
-      token?: string;
-      payerName?: string;
-      upiId?: string;
-    };
+    const orderId = param(req.params.orderId);
+    if (!orderId) throw badRequest('Order id required', 'ORDER_REQUIRED');
 
-    if (!token) {
-      res.status(401).json({ error: 'Tracking token is required' });
-      return;
+    const order = await authorizeTrackedOrder(req, orderId);
+    const meta = parseCustomerMeta(order.notes);
+    if (meta.payMode !== 'PREPAID_UPI') {
+      throw conflict('This order is paid at the counter', 'PAY_AT_COUNTER');
     }
 
-    let payload: { orderId: string; phone: string };
-    try {
-      payload = verifyTrackingToken(token);
-    } catch {
-      res.status(401).json({ error: 'Invalid or expired tracking token' });
-      return;
+    const { total, taxTotal } = totalFromItems(order.items);
+    let payment = order.payment;
+
+    if (!payment) {
+      payment = await prisma.payment.create({
+        data: {
+          orderId: order.id,
+          method: 'UPI',
+          status: 'PENDING',
+          amount: total,
+          taxTotal,
+          upiQrData: 'DUMMY_ONLINE_PAYMENT',
+        },
+      });
     }
 
-    if (payload.orderId !== orderId) {
-      res.status(403).json({ error: 'Tracking token does not match order' });
-      return;
+    if (payment.status !== 'PAID') {
+      payment = await prisma.payment.update({
+        where: { id: payment.id },
+        data: {
+          status: 'PAID',
+          upiQrData: `DUMMY_ONLINE_PAYMENT|name=${String(req.body?.payerName ?? '').slice(
+            0,
+            80,
+          )}|upi=${String(req.body?.upiId ?? '').slice(0, 80)}`,
+        },
+      });
+      // Note: the order's fulfilment status is intentionally left untouched so
+      // a prepaid order still flows through the kitchen. `payment.status` is the
+      // source of truth for money; the order becomes PAID once served.
     }
-
-    const order = await prisma.order.findUnique({
-      where: { id: orderId },
-      include: {
-        table: { select: { id: true, number: true } },
-        payment: true,
-      },
-    });
-
-    if (!order) {
-      res.status(404).json({ error: 'Order not found' });
-      return;
-    }
-
-    const totalAmount = order.payment?.amount ?? await getOrderTotalAmount(orderId);
-
-    const payment = order.payment
-      ? await prisma.payment.update({
-          where: { id: order.payment.id },
-          data: {
-            method: 'UPI',
-            status: 'PAID',
-            amount: totalAmount,
-            upiQrData: `DUMMY_ONLINE_PAYMENT|name=${payerName || ''}|upi=${upiId || ''}`,
-          },
-        })
-      : await prisma.payment.create({
-          data: {
-            orderId,
-            method: 'UPI',
-            status: 'PAID',
-            amount: totalAmount,
-            upiQrData: `DUMMY_ONLINE_PAYMENT|name=${payerName || ''}|upi=${upiId || ''}`,
-          },
-        });
-
-    await prisma.order.update({
-      where: { id: orderId },
-      data: { status: 'PAID' },
-    });
 
     const message = `Online Payment Received for Order #${order.orderNumber} (Table ${order.table?.number})`;
-
-    sseService.broadcast('payment:confirmed', {
-      paymentId: payment.id,
-      orderId,
-      orderNumber: order.orderNumber,
-      tableNumber: order.table?.number,
-      method: 'UPI',
-      amount: totalAmount,
-      source: 'ONLINE_SELF_ORDER',
-      message,
-    }, {
-      targetRoles: ['CASHIER', 'WAITER', 'KITCHEN', 'ADMIN'],
-    });
+    sseService.broadcast(
+      'payment:confirmed',
+      {
+        paymentId: payment.id,
+        orderId,
+        orderNumber: order.orderNumber,
+        tableNumber: order.table?.number,
+        method: 'UPI',
+        amount: payment.amount,
+        source: 'ONLINE_SELF_ORDER',
+        message,
+      },
+      { targetRoles: ['CASHIER', 'WAITER', 'KITCHEN', 'ADMIN'], targetBranchId: order.branchId },
+    );
 
     res.json({
       success: true,
       orderId,
       orderNumber: order.orderNumber,
       table: order.table,
-      totalAmount,
+      totalAmount: payment.amount,
       paymentStatus: payment.status,
       isPaid: payment.status === 'PAID',
       message,
     });
-  } catch (error) {
-    console.error('Self-order dummy pay error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
-router.post('/orders/:orderId/payment-failure', async (req: Request, res: Response) => {
-  try {
-    const orderId = paramOrderId(req.params.orderId);
-    if (!orderId) {
-      res.status(400).json({ error: 'Order id required' });
-      return;
+// POST /api/self-order/orders/:orderId/payment-failure
+router.post(
+  '/orders/:orderId/payment-failure',
+  asyncHandler(async (req: Request, res: Response) => {
+    const orderId = param(req.params.orderId);
+    if (!orderId) throw badRequest('Order id required', 'ORDER_REQUIRED');
+
+    const order = await authorizeTrackedOrder(req, orderId);
+
+    if (!order.payment) {
+      throw notFound('No payment found for this order', 'PAYMENT_NOT_FOUND');
     }
-
-    const payment = await prisma.payment.findUnique({ where: { orderId } });
-
-    if (!payment) {
-      res.status(404).json({ error: 'Payment not found' });
-      return;
+    if (order.payment.status !== 'PAID') {
+      await prisma.payment.update({
+        where: { id: order.payment.id },
+        data: { status: 'FAILED' },
+      });
+      // Do not cancel the order: the customer can retry the payment or settle
+      // at the counter. Cancelling from the payment sheet is destructive.
+      sseService.broadcast(
+        'payment:failed',
+        { orderId, paymentId: order.payment.id, method: order.payment.method },
+        { targetBranchId: order.branchId },
+      );
     }
-
-    await prisma.payment.update({
-      where: { orderId },
-      data: { status: 'FAILED' },
-    });
-
-    await prisma.order.update({ where: { id: orderId }, data: { status: 'CANCELLED' } });
-
-    sseService.broadcast('order:status_updated', {
-      orderId,
-      status: 'CANCELLED',
-    });
 
     res.json({ success: true });
-  } catch (error) {
-    console.error('Self-order payment failure error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 export default router;

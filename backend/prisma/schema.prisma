@@ -113,6 +113,9 @@ model PosSession {
   openedBy    User      @relation("SessionOpenedBy", fields: [openedById], references: [id])
   openedById  String
   orders      Order[]
+
+  @@index([branchId, isActive])
+  @@index([openedAt])
 }
 
 model Floor {
@@ -125,6 +128,8 @@ model Floor {
   branch    Branch   @relation(fields: [branchId], references: [id])
   branchId  String
   tables    Table[]
+
+  @@index([branchId])
 }
 
 model Table {
@@ -216,6 +221,12 @@ model Order {
   branchId    String
   items       OrderItem[]
   payment     Payment?
+
+  @@index([branchId, status, createdAt])
+  @@index([tableId, status])
+  @@index([sessionId])
+  @@index([waiterId])
+  @@index([status])
 }
 
 model OrderItem {
@@ -236,6 +247,9 @@ model OrderItem {
   orderId   String
   product   Product @relation(fields: [productId], references: [id])
   productId String
+
+  @@index([orderId, itemStatus])
+  @@index([productId])
 }
 
 model Payment {
@@ -256,6 +270,9 @@ model Payment {
   orderId         String        @unique
   confirmedBy     User?         @relation("PaymentConfirmedBy", fields: [confirmedById], references: [id])
   confirmedById   String?
+
+  @@index([status, createdAt])
+  @@index([confirmedById])
 }
 
 // PaymentConfig is GLOBAL (shared across branches)
