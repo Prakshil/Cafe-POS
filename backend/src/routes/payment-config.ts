@@ -1,71 +1,81 @@
-import { Router, Request, Response } from 'express';
+import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
 import prisma from '../lib/prisma.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorize } from '../middleware/authorize.js';
+import { asyncHandler, badRequest } from '../lib/errors.js';
+import { parseInput } from '../lib/validation.js';
 import '../types/index.js';
 
 const router = Router();
 
-// GET /api/payment-config — Get config (any authenticated user)
-router.get('/', authenticate, async (_req: Request, res: Response) => {
-  try {
-    let config = await prisma.paymentConfig.findUnique({ where: { id: 'singleton' } });
+const DEFAULT_CONFIG = { cashEnabled: true, cardEnabled: true, upiEnabled: false } as const;
 
-    if (!config) {
-      config = await prisma.paymentConfig.create({
-        data: { id: 'singleton', cashEnabled: true, cardEnabled: true, upiEnabled: false },
-      });
-    }
+const paymentConfigSchema = z
+  .object({
+    cashEnabled: z.boolean().optional(),
+    cardEnabled: z.boolean().optional(),
+    upiEnabled: z.boolean().optional(),
+    upiId: z.string().trim().max(120).nullable().optional(),
+    upiName: z.string().trim().max(120).nullable().optional(),
+  })
+  .strict();
 
-    res.json(config);
-  } catch (error) {
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+/** Load (creating if necessary) the singleton payment configuration. */
+async function getOrCreateConfig() {
+  const existing = await prisma.paymentConfig.findUnique({ where: { id: 'singleton' } });
+  if (existing) return existing;
+  return prisma.paymentConfig.upsert({
+    where: { id: 'singleton' },
+    update: {},
+    create: { id: 'singleton', ...DEFAULT_CONFIG },
+  });
+}
 
+// GET /api/payment-config — Any authenticated user may read the methods offered.
+router.get(
+  '/',
+  authenticate,
+  asyncHandler(async (_req: Request, res: Response) => {
+    res.json(await getOrCreateConfig());
+  }),
+);
 
-router.patch('/', authenticate, authorize('ADMIN'), async (req: Request, res: Response) => {
-  try {
-    const { cashEnabled, cardEnabled, upiEnabled, upiId, upiName } = req.body;
+// PATCH /api/payment-config — Admin-only. Enabling UPI requires a UPI id.
+router.patch(
+  '/',
+  authenticate,
+  authorize('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const input = parseInput(paymentConfigSchema, req.body, 'INVALID_PAYMENT_CONFIG');
+    const current = await getOrCreateConfig();
 
-
-    const cash = cashEnabled !== undefined ? cashEnabled : undefined;
-    const card = cardEnabled !== undefined ? cardEnabled : undefined;
-    const upi = upiEnabled !== undefined ? upiEnabled : undefined;
-
-
-    const current = await prisma.paymentConfig.findUnique({ where: { id: 'singleton' } });
-    const finalCash = cash ?? current?.cashEnabled ?? true;
-    const finalCard = card ?? current?.cardEnabled ?? true;
-    const finalUpi = upi ?? current?.upiEnabled ?? false;
+    const finalCash = input.cashEnabled ?? current.cashEnabled;
+    const finalCard = input.cardEnabled ?? current.cardEnabled;
+    const finalUpi = input.upiEnabled ?? current.upiEnabled;
 
     if (!finalCash && !finalCard && !finalUpi) {
-      res.status(400).json({ error: 'At least one payment method must be enabled' });
-      return;
+      throw badRequest('At least one payment method must be enabled', 'NO_METHOD_ENABLED');
     }
 
-    // If enabling UPI, require UPI ID
-    if (finalUpi && !upiId && !current?.upiId) {
-      res.status(400).json({ error: 'UPI ID is required when enabling UPI' });
-      return;
+    const nextUpiId = input.upiId !== undefined ? input.upiId : current.upiId;
+    if (finalUpi && !nextUpiId) {
+      throw badRequest('A UPI ID is required when enabling UPI payments', 'UPI_ID_REQUIRED');
     }
 
     const config = await prisma.paymentConfig.update({
       where: { id: 'singleton' },
       data: {
-        ...(cash !== undefined && { cashEnabled: cash }),
-        ...(card !== undefined && { cardEnabled: card }),
-        ...(upi !== undefined && { upiEnabled: upi }),
-        ...(upiId !== undefined && { upiId }),
-        ...(upiName !== undefined && { upiName }),
+        ...(input.cashEnabled !== undefined && { cashEnabled: input.cashEnabled }),
+        ...(input.cardEnabled !== undefined && { cardEnabled: input.cardEnabled }),
+        ...(input.upiEnabled !== undefined && { upiEnabled: input.upiEnabled }),
+        ...(input.upiId !== undefined && { upiId: input.upiId }),
+        ...(input.upiName !== undefined && { upiName: input.upiName }),
       },
     });
 
     res.json(config);
-  } catch (error) {
-    console.error('Update payment config error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+  }),
+);
 
 export default router;
