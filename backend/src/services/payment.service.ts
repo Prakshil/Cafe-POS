@@ -39,13 +39,18 @@ function assertMethodEnabled(method: PayableMethod, config: Awaited<ReturnType<t
   }
 }
 
-/** An order can only be billed once every line has been served. */
-function assertOrderBilled(order: {
+/**
+ * An order can only be billed once every line has been served. A previously
+ * failed/refunded payment leaves the order in PAYMENT_PENDING, so that state is
+ * payable too (it is only ever reached after the order was served).
+ */
+function assertOrderPayable(order: {
   status: string;
   items: Array<{ itemStatus: string }>;
 }) {
   const allServed = order.items.length > 0 && order.items.every((item) => item.itemStatus === 'SERVED');
-  if (!allServed || order.status !== 'SERVED') {
+  const payableStatus = order.status === 'SERVED' || order.status === 'PAYMENT_PENDING';
+  if (!allServed || !payableStatus) {
     throw conflict('All items must be served before taking payment', 'ORDER_NOT_SERVED');
   }
 }
@@ -53,7 +58,9 @@ function assertOrderBilled(order: {
 class PaymentService {
   /**
    * Start a payment for an order. Idempotent: re-initiating a still-pending
-   * payment returns the existing row instead of creating a duplicate.
+   * payment returns the existing row instead of creating a duplicate, while a
+   * failed/refunded attempt is re-armed so the order can still be settled
+   * (orderId is unique, so a fresh row cannot be created).
    */
   private async initiate(orderId: string, method: PayableMethod, _userId: string, options: InitiateOptions = {}) {
     const order = await prisma.order.findUnique({
@@ -71,10 +78,11 @@ class PaymentService {
         throw conflict('This order has already been paid', 'ALREADY_PAID');
       }
       // Retry/refresh of the same pending payment — hand back the same intent.
-      return order.payment;
+      if (order.payment.status === 'PENDING') return order.payment;
+      // FAILED / REFUNDED: fall through and reset the existing intent below.
     }
 
-    assertOrderBilled(order);
+    assertOrderPayable(order);
 
     const config = await getPaymentConfig();
     assertMethodEnabled(method, config);
@@ -98,7 +106,32 @@ class PaymentService {
     const payment = await prisma.$transaction(async (tx) => {
       // Re-check inside the transaction so two concurrent taps cannot both create a row.
       const existing = await tx.payment.findUnique({ where: { orderId } });
-      if (existing) return existing;
+
+      if (existing) {
+        if (existing.status === 'PAID') {
+          throw conflict('This order has already been paid', 'ALREADY_PAID');
+        }
+        if (existing.status === 'PENDING') return existing;
+
+        // Re-arm a failed/refunded attempt so the cashier can collect it.
+        const reset = await tx.payment.update({
+          where: { orderId },
+          data: {
+            method,
+            status: 'PENDING',
+            amount: total,
+            taxTotal,
+            upiQrData: upiQrData ?? null,
+            razorpayId: null,
+            confirmedById: null,
+            amountTendered: null,
+            change: null,
+          },
+        });
+
+        await tx.order.update({ where: { id: orderId }, data: { status: 'PAYMENT_PENDING' } });
+        return reset;
+      }
 
       const created = await tx.payment.create({
         data: {
