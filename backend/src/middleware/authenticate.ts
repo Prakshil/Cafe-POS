@@ -45,8 +45,8 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       branchIds: user.branches.map((b) => b.id),
     };
     next();
-  } catch (error: any) {
-    if (error.name === 'TokenExpiredError') {
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TokenExpiredError') {
       res.status(401).json({ error: 'Token expired', code: 'TOKEN_EXPIRED' });
       return;
     }

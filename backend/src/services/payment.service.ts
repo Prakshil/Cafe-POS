@@ -3,7 +3,7 @@ import prisma from '../lib/prisma.js';
 import type { PaymentConfig } from '../../prisma/generated/prisma/client.js';
 import sseService from './sse.service.js';
 import { getPaymentConfig } from './payment-config.service.js';
-import { AppError, badRequest, conflict, forbidden, notFound, unauthorized } from '../lib/errors.js';
+import { badRequest, conflict, forbidden, notFound, unauthorized } from '../lib/errors.js';
 import { totalFromItems } from '../lib/pricing.js';
 import { roundMoney } from '../lib/money.js';
 
@@ -11,6 +11,23 @@ type PayableMethod = 'CASH' | 'CARD' | 'UPI';
 
 interface InitiateOptions {
   branchId?: string;
+}
+
+/** The subset of a Razorpay webhook body this service reads. */
+interface RazorpayWebhookPayload {
+  payload?: {
+    payment?: {
+      entity?: {
+        id?: string;
+        notes?: { paymentId?: string };
+      };
+    };
+  };
+  entity?: {
+    id?: string;
+    notes?: { paymentId?: string };
+  };
+  notes?: { paymentId?: string };
 }
 
 /**
@@ -277,7 +294,11 @@ class PaymentService {
    * Without a secret we only accept the callback in explicitly-enabled demo
    * mode; otherwise it is rejected so a public endpoint cannot mark orders paid.
    */
-  async handleRazorpayWebhook(payload: any, signature: string | undefined, rawBody?: Buffer) {
+  async handleRazorpayWebhook(
+    payload: RazorpayWebhookPayload,
+    signature: string | undefined,
+    rawBody?: Buffer,
+  ) {
     const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
 
     if (!webhookSecret) {

@@ -1,4 +1,4 @@
-import { Request } from 'express';
+import 'express';
 
 export interface AuthUser {
   userId: string;
