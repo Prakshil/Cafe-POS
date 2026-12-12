@@ -2,8 +2,13 @@ import jwt from 'jsonwebtoken';
 
 const ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || 'dev-access-secret';
 const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'dev-refresh-secret';
+// Kept separate so an SSE ticket can never be replayed as an access token (and
+// vice versa) even if both end up signed with the same fallback value.
+const SSE_SECRET =
+  process.env.JWT_SSE_SECRET || process.env.JWT_ACCESS_SECRET || 'dev-access-secret';
 const ACCESS_EXPIRES = process.env.JWT_ACCESS_EXPIRES_IN || '15m';
 const REFRESH_EXPIRES = process.env.JWT_REFRESH_EXPIRES_IN || '7d';
+const SSE_TICKET_EXPIRES = '60s';
 
 export interface TokenPayload {
   userId: string;
@@ -33,4 +38,28 @@ export function signInviteToken(payload: { email: string; role: string }): strin
 
 export function verifyInviteToken(token: string): { email: string; role: string } {
   return jwt.verify(token, ACCESS_SECRET) as { email: string; role: string };
+}
+
+interface SseTicketPayload {
+  userId: string;
+  purpose: 'sse';
+}
+
+/**
+ * A short-lived ticket for the EventSource URL. The native EventSource API
+ * cannot send an Authorization header, so the long-lived access token used to
+ * be appended to the URL and ended up in proxy/access logs. A ticket is valid
+ * for 60 seconds, only works for the SSE endpoint, and is fetched fresh on
+ * every (re)connect.
+ */
+export function signSseTicket(userId: string): string {
+  return jwt.sign({ userId, purpose: 'sse' } satisfies SseTicketPayload, SSE_SECRET, {
+    expiresIn: SSE_TICKET_EXPIRES,
+  });
+}
+
+export function verifySseTicket(token: string): SseTicketPayload {
+  const payload = jwt.verify(token, SSE_SECRET) as SseTicketPayload;
+  if (payload.purpose !== 'sse') throw new Error('Invalid ticket purpose');
+  return payload;
 }

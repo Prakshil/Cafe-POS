@@ -17,6 +17,13 @@ interface BroadcastOptions {
   targetBranchId?: string;
 }
 
+/** A single user rarely legitimately needs more than a couple of tabs open. */
+const MAX_CLIENTS_PER_USER = 5;
+/** Reconnect hint handed to the browser, in milliseconds. */
+const CLIENT_RETRY_MS = 3000;
+/** Drop a client whose socket has buffered this much unread data. */
+const MAX_BUFFERED_BYTES = 1_000_000;
+
 class SSEService {
   private clients: Map<string, SSEClient> = new Map();
   private heartbeatInterval: NodeJS.Timeout | null = null;
@@ -28,14 +35,21 @@ class SSEService {
   addClient(userId: string, role: string, branchIds: string[], res: Response): string {
     const clientId = uuidv4();
 
+    // Evict the oldest connection for this user before adding a new one so a
+    // flapping client cannot accumulate unbounded sockets on a shared account.
+    this.evictOldestForUser(userId);
+
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
+      'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     });
 
+    // Tell the browser how long to wait before reconnecting.
+    res.write(`retry: ${CLIENT_RETRY_MS}\n\n`);
     res.write(`event: connected\ndata: ${JSON.stringify({ clientId })}\n\n`);
+    res.flushHeaders?.();
 
     this.clients.set(clientId, { id: clientId, res, userId, role, branchIds });
 
@@ -77,11 +91,7 @@ class SSEService {
         return;
       }
 
-      try {
-        client.res.write(message);
-      } catch {
-        this.removeClient(client.id);
-      }
+      this.safeWrite(client, message);
     });
   }
 
@@ -89,16 +99,49 @@ class SSEService {
     return this.clients.size;
   }
 
+  private safeWrite(client: SSEClient, message: string): void {
+    const { res } = client;
+
+    // A half-open socket can look writable while the peer is gone. Buffering
+    // without bound keeps the process alive for a client that will never read.
+    if (res.writableEnded || res.destroyed || res.writableLength > MAX_BUFFERED_BYTES) {
+      this.removeClient(client.id);
+      return;
+    }
+
+    try {
+      res.write(message);
+    } catch {
+      this.removeClient(client.id);
+    }
+  }
+
+  private evictOldestForUser(userId: string): void {
+    const owned: string[] = [];
+    for (const client of this.clients.values()) {
+      if (client.userId === userId) owned.push(client.id);
+    }
+
+    // Map iteration is insertion order, so the first N are the oldest.
+    while (owned.length >= MAX_CLIENTS_PER_USER) {
+      const oldest = owned.shift();
+      if (!oldest) break;
+      const client = this.clients.get(oldest);
+      if (client) {
+        try {
+          client.res.end();
+        } catch {
+          // already closed
+        }
+      }
+      this.removeClient(oldest);
+    }
+  }
+
   private startHeartbeat(): void {
     this.heartbeatInterval = setInterval(() => {
       const message = `event: ping\ndata: ${JSON.stringify({ timestamp: Date.now() })}\n\n`;
-      this.clients.forEach((client) => {
-        try {
-          client.res.write(message);
-        } catch {
-          this.removeClient(client.id);
-        }
-      });
+      this.clients.forEach((client) => this.safeWrite(client, message));
     }, 30000);
   }
 
