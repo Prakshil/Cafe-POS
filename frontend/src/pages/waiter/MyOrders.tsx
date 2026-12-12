@@ -42,7 +42,10 @@ export default function MyOrders() {
   const { data: orders = [], isLoading: loading } = useQuery({
     queryKey: ['orders'],
     queryFn: async () => {
-      const { data } = await api.get<Order[]>('/orders');
+      // Skip terminal orders server-side; the waiter never acts on PAID/CANCELLED.
+      const { data } = await api.get<Order[]>(
+        '/orders?status=PENDING,COOKING,READY,SERVED,PAYMENT_PENDING,CREATED,SENT',
+      );
       return data.filter((o) => {
         if (o.status === 'CANCELLED' || o.status === 'PAID') return false;
         if (o.status === 'PAYMENT_PENDING' && o.payment?.method === 'CASH') return false;

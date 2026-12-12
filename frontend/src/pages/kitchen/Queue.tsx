@@ -23,7 +23,8 @@ export default function KitchenQueue() {
 
   const fetchOrders = async () => {
     try {
-      const { data } = await api.get('/orders');
+      // Only the states the kitchen renders — avoids streaming paid/cancelled history.
+      const { data } = await api.get('/orders?status=PENDING,COOKING,READY,CREATED,SENT');
       setOrders(data);
     } catch { }
   };
