@@ -7,6 +7,7 @@ import { withUniqueOrderNumber } from '../lib/order-number.js';
 import { priceOrderItems, totalFromItems } from '../lib/pricing.js';
 import { withSerializableRetry } from '../lib/transaction.js';
 import { demoPaymentsEnabled } from '../services/payment.service.js';
+import { getPaymentConfig } from '../services/payment-config.service.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { asyncHandler, badRequest, conflict, notFound, unauthorized } from '../lib/errors.js';
 import type { OrderStatus } from '../../prisma/generated/prisma/client.js';
@@ -150,10 +151,6 @@ async function findBranchWaiterId(branchId: string, fallbackUserId: string): Pro
     select: { id: true },
   });
   return waiter?.id ?? fallbackUserId;
-}
-
-async function getPaymentConfig() {
-  return prisma.paymentConfig.findUnique({ where: { id: 'singleton' } });
 }
 
 function buildUpiString(upiId: string, upiName: string, total: number, orderNumber: string) {

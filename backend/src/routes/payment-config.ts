@@ -5,11 +5,10 @@ import { authenticate } from '../middleware/authenticate.js';
 import { authorize } from '../middleware/authorize.js';
 import { asyncHandler, badRequest } from '../lib/errors.js';
 import { parseInput } from '../lib/validation.js';
+import { getOrCreatePaymentConfig, invalidatePaymentConfigCache } from '../services/payment-config.service.js';
 import '../types/index.js';
 
 const router = Router();
-
-const DEFAULT_CONFIG = { cashEnabled: true, cardEnabled: true, upiEnabled: false } as const;
 
 const paymentConfigSchema = z
   .object({
@@ -21,23 +20,12 @@ const paymentConfigSchema = z
   })
   .strict();
 
-/** Load (creating if necessary) the singleton payment configuration. */
-async function getOrCreateConfig() {
-  const existing = await prisma.paymentConfig.findUnique({ where: { id: 'singleton' } });
-  if (existing) return existing;
-  return prisma.paymentConfig.upsert({
-    where: { id: 'singleton' },
-    update: {},
-    create: { id: 'singleton', ...DEFAULT_CONFIG },
-  });
-}
-
 // GET /api/payment-config — Any authenticated user may read the methods offered.
 router.get(
   '/',
   authenticate,
   asyncHandler(async (_req: Request, res: Response) => {
-    res.json(await getOrCreateConfig());
+    res.json(await getOrCreatePaymentConfig());
   }),
 );
 
@@ -48,7 +36,7 @@ router.patch(
   authorize('ADMIN'),
   asyncHandler(async (req: Request, res: Response) => {
     const input = parseInput(paymentConfigSchema, req.body, 'INVALID_PAYMENT_CONFIG');
-    const current = await getOrCreateConfig();
+    const current = await getOrCreatePaymentConfig();
 
     const finalCash = input.cashEnabled ?? current.cashEnabled;
     const finalCard = input.cardEnabled ?? current.cardEnabled;
@@ -73,6 +61,9 @@ router.patch(
         ...(input.upiName !== undefined && { upiName: input.upiName }),
       },
     });
+
+    // The write bypasses the cache, so drop it explicitly.
+    invalidatePaymentConfigCache();
 
     res.json(config);
   }),

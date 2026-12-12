@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import prisma from '../lib/prisma.js';
+import type { PaymentConfig } from '../../prisma/generated/prisma/client.js';
 import sseService from './sse.service.js';
+import { getPaymentConfig } from './payment-config.service.js';
 import { AppError, badRequest, conflict, forbidden, notFound, unauthorized } from '../lib/errors.js';
 import { totalFromItems } from '../lib/pricing.js';
 import { roundMoney } from '../lib/money.js';
@@ -22,11 +24,7 @@ export function demoPaymentsEnabled(): boolean {
   return process.env.NODE_ENV !== 'production';
 }
 
-async function getPaymentConfig() {
-  return prisma.paymentConfig.findUnique({ where: { id: 'singleton' } });
-}
-
-function assertMethodEnabled(method: PayableMethod, config: Awaited<ReturnType<typeof getPaymentConfig>>) {
+function assertMethodEnabled(method: PayableMethod, config: PaymentConfig | null) {
   if (!config) return; // No config yet — treat defaults as enabled (cash/card) except UPI.
   if (method === 'CASH' && !config.cashEnabled) {
     throw badRequest('Cash payments are disabled', 'METHOD_DISABLED');
