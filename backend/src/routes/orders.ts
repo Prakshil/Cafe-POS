@@ -7,6 +7,7 @@ import { sessionRequired } from '../middleware/sessionRequired.js';
 import { ORDER_STATUS_TRANSITIONS, ITEM_STATUS_TRANSITIONS } from '../lib/constants.js';
 import { withUniqueOrderNumber } from '../lib/order-number.js';
 import { priceOrderItems } from '../lib/pricing.js';
+import { withSerializableRetry } from '../lib/transaction.js';
 import sseService from '../services/sse.service.js';
 import { asyncHandler, badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
 import {
@@ -173,23 +174,39 @@ router.post(
       itemStatus: 'PENDING' as const,
     }));
 
+    // The occupancy check and the insert must be one serializable unit,
+    // otherwise two waiters tapping "create" at the same moment can both pass
+    // the check and open two active orders on one table.
     const order = await withUniqueOrderNumber((orderNumber) =>
-      prisma.order.create({
-        data: {
-          orderNumber,
-          status: 'PENDING',
-          tableId: table.id,
-          waiterId: req.user!.userId,
-          sessionId: session.id,
-          branchId: session.branchId,
-          notes,
-          items: { create: orderItems as never },
-        },
-        include: {
-          items: true,
-          table: { select: { id: true, number: true } },
-          waiter: { select: { id: true, name: true } },
-        },
+      withSerializableRetry(async (tx) => {
+        const occupied = await tx.order.findFirst({
+          where: { tableId: table.id, status: { notIn: TERMINAL_STATUSES } },
+          select: { id: true, orderNumber: true },
+        });
+        if (occupied) {
+          throw conflict(
+            `Table T${table.number} already has an active order (${occupied.orderNumber})`,
+            'TABLE_OCCUPIED',
+          );
+        }
+
+        return tx.order.create({
+          data: {
+            orderNumber,
+            status: 'PENDING',
+            tableId: table.id,
+            waiterId: req.user!.userId,
+            sessionId: session.id,
+            branchId: session.branchId,
+            notes,
+            items: { create: orderItems as never },
+          },
+          include: {
+            items: true,
+            table: { select: { id: true, number: true } },
+            waiter: { select: { id: true, name: true } },
+          },
+        });
       }),
     );
 

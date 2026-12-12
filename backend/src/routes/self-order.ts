@@ -5,6 +5,7 @@ import sseService from '../services/sse.service.js';
 import { withFallbackProductImages } from '../services/product-image.service.js';
 import { withUniqueOrderNumber } from '../lib/order-number.js';
 import { priceOrderItems, totalFromItems } from '../lib/pricing.js';
+import { withSerializableRetry } from '../lib/transaction.js';
 import { demoPaymentsEnabled } from '../services/payment.service.js';
 import { asyncHandler, badRequest, conflict, notFound, unauthorized } from '../lib/errors.js';
 import type { OrderStatus } from '../../prisma/generated/prisma/client.js';
@@ -340,7 +341,7 @@ router.post(
     }));
 
     const created = await withUniqueOrderNumber((orderNumber) =>
-      prisma.$transaction(async (tx) => {
+      withSerializableRetry(async (tx) => {
         const occupied = await tx.order.count({
           where: { tableId: table.id, status: { in: ACTIVE_ORDER_STATUSES } },
         });

@@ -1,18 +1,9 @@
 import prisma from '../lib/prisma.js';
-import { Prisma } from '../../prisma/generated/prisma/client.js';
 import sseService from './sse.service.js';
-import { conflict, notFound, AppError } from '../lib/errors.js';
+import { conflict, notFound } from '../lib/errors.js';
+import { withSerializableRetry } from '../lib/transaction.js';
 
 const MAX_SESSION_RETRIES = 5;
-
-function isRetryableTransactionError(error: unknown): boolean {
-  const candidate = error as { code?: string; message?: string };
-  return (
-    candidate?.code === 'P2034' ||
-    candidate?.code === 'P2028' ||
-    /could not serialize|serializ|deadlock/i.test(candidate?.message ?? '')
-  );
-}
 
 class SessionService {
   private closeMonitorIntervals: Map<string, NodeJS.Timeout> = new Map();
@@ -29,54 +20,42 @@ class SessionService {
     const branchExists = await prisma.branch.findUnique({ where: { id: branchId }, select: { id: true } });
     if (!branchExists) throw notFound('Branch not found', 'BRANCH_NOT_FOUND');
 
-    for (let attempt = 0; attempt < MAX_SESSION_RETRIES; attempt += 1) {
-      try {
-        const session = await prisma.$transaction(
-          async (tx) => {
-            const existing = await tx.posSession.findFirst({
-              where: { isActive: true, branchId },
-              select: { id: true },
-            });
-            if (existing) {
-              throw conflict('A session is already active for this branch', 'SESSION_ALREADY_ACTIVE');
-            }
-
-            return tx.posSession.create({
-              data: { openedById: userId, branchId, isActive: true },
-              include: {
-                openedBy: { select: { id: true, name: true, email: true } },
-                branch: { select: { id: true, name: true } },
-              },
-            });
-          },
-          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-        );
-
-        sseService.broadcast(
-          'session:opened',
-          {
-            session: {
-              id: session.id,
-              openedAt: session.openedAt,
-              openedBy: session.openedBy,
-              branchId: session.branchId,
-              branch: session.branch,
-            },
-          },
-          { targetBranchId: session.branchId },
-        );
-
-        return session;
-      } catch (error) {
-        if (error instanceof AppError) throw error;
-        if (isRetryableTransactionError(error) && attempt < MAX_SESSION_RETRIES - 1) {
-          continue;
+    const session = await withSerializableRetry(
+      async (tx) => {
+        const existing = await tx.posSession.findFirst({
+          where: { isActive: true, branchId },
+          select: { id: true },
+        });
+        if (existing) {
+          throw conflict('A session is already active for this branch', 'SESSION_ALREADY_ACTIVE');
         }
-        throw error;
-      }
-    }
 
-    throw conflict('Could not open a session due to concurrent activity. Please retry.', 'SESSION_RETRY');
+        return tx.posSession.create({
+          data: { openedById: userId, branchId, isActive: true },
+          include: {
+            openedBy: { select: { id: true, name: true, email: true } },
+            branch: { select: { id: true, name: true } },
+          },
+        });
+      },
+      { retries: MAX_SESSION_RETRIES },
+    );
+
+    sseService.broadcast(
+      'session:opened',
+      {
+        session: {
+          id: session.id,
+          openedAt: session.openedAt,
+          openedBy: session.openedBy,
+          branchId: session.branchId,
+          branch: session.branch,
+        },
+      },
+      { targetBranchId: session.branchId },
+    );
+
+    return session;
   }
 
   async closeSession(sessionId: string) {
