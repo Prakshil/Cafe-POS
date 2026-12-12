@@ -1,6 +1,8 @@
+import { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
+import { formatCurrency } from '../../lib/formatters';
 
 interface UpiQrModalProps {
   upiData: string | null;
@@ -9,47 +11,58 @@ interface UpiQrModalProps {
 }
 
 export default function UpiQrModal({ upiData, amount, onClose }: UpiQrModalProps) {
+  useEffect(() => {
+    if (!upiData) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [upiData, onClose]);
+
   if (!upiData) return null;
 
   return (
     <AnimatePresence>
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-        {/* Backdrop */}
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="absolute inset-0 bg-text/20 backdrop-blur-sm"
+          className="absolute inset-0 bg-black/70 backdrop-blur-sm"
           onClick={onClose}
+          aria-hidden="true"
         />
 
-        {/* Modal Window */}
         <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 20 }}
+          initial={{ opacity: 0, scale: 0.97, y: 16 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 20 }}
-          className="relative w-full max-w-sm bg-white rounded-3xl shadow-soft-2xl overflow-hidden text-center"
+          exit={{ opacity: 0, scale: 0.97, y: 16 }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Scan to pay with UPI"
+          className="relative w-full max-w-sm bg-surface-1 border border-edge rounded-2xl shadow-modal overflow-hidden text-center"
         >
-          {/* Header */}
-          <div className="px-5 py-4 flex items-center justify-between border-b border-border bg-surface-1">
-            <h3 className="font-bold text-text-primary">Scan to Pay UPI</h3>
+          <div className="px-5 py-4 flex items-center justify-between border-b border-edge">
+            <h3 className="text-base font-semibold text-ink-primary">Scan to pay UPI</h3>
             <button
               onClick={onClose}
-              className="p-1.5 hover:bg-surface-2 rounded-lg text-text-muted hover:text-text transition-colors"
+              aria-label="Close QR code"
+              className="grid place-items-center w-9 h-9 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-surface-3 transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
 
-          <div className="p-8 pb-10 flex flex-col items-center bg-white">
-            <h4 className="text-sm font-medium text-text-secondary uppercase tracking-widest mb-1">
-              Amount to Pay
+          <div className="p-8 pb-10 flex flex-col items-center">
+            <h4 className="text-2xs font-semibold text-ink-muted uppercase tracking-wide mb-1">
+              Amount to pay
             </h4>
-            <div className="text-3xl font-display font-bold text-text-primary mb-6">
-              ₹{amount.toFixed(2)}
+            <div className="text-3xl font-display font-semibold text-ink-primary mb-6">
+              {formatCurrency(amount)}
             </div>
 
-            <div className="p-4 bg-white border-2 border-border rounded-2xl shadow-sm inline-block">
+            <div className="p-4 bg-white border border-gray-200 rounded-2xl shadow-sm inline-block">
               <QRCodeSVG
                 value={upiData}
                 size={200}
@@ -57,10 +70,11 @@ export default function UpiQrModal({ upiData, amount, onClose }: UpiQrModalProps
                 fgColor={"#000000"}
                 level={"H"}
                 includeMargin={false}
+                aria-label="UPI payment QR code"
               />
             </div>
-            
-            <p className="mt-6 text-sm text-text-muted max-w-xs mx-auto leading-relaxed">
+
+            <p className="mt-6 text-sm text-ink-secondary max-w-xs mx-auto leading-relaxed">
               Scan this QR code with PhonePe, GPay, Paytm, or any UPI app to complete your payment.
             </p>
           </div>

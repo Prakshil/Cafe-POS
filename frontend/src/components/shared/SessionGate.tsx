@@ -17,13 +17,13 @@ export default function SessionGate({ hasSession, onSessionOpened }: SessionGate
 
   useSSE({
     onSessionOpened: () => {
-      addToast('success', 'Session opened! You can now take orders.');
+      addToast('success', 'Session opened. You can now take orders.');
       onSessionOpened?.();
     },
     onSessionClosing: (data) => {
       setSessionClosing(true);
-      setClosingMessage(data.message || 'Session is closing...');
-      addToast('warning', data.message || 'Session is closing...');
+      setClosingMessage(data.message || 'Session is closing…');
+      addToast('warning', data.message || 'Session is closing…');
     },
     onSessionClosed: () => {
       setSessionClosing(false);
@@ -35,57 +35,69 @@ export default function SessionGate({ hasSession, onSessionOpened }: SessionGate
 
   return (
     <>
-      {/* SSE Connection Indicator */}
-      <div className={`fixed bottom-4 right-4 z-50 flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium transition-all duration-500 ${
-        connected ? 'bg-success-pale text-brand-dark' : 'bg-danger-pale text-danger'
-      }`}>
-        {connected ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
-        {connected ? 'Live' : 'Reconnecting...'}
+      {/* SSE connection indicator */}
+      <div
+        className={`fixed bottom-4 right-4 z-50 flex items-center gap-2 px-3 py-2 rounded-full text-xs font-medium border transition-colors ${
+          connected
+            ? 'bg-surface-2 border-success/30 text-success'
+            : 'bg-danger-pale border-danger/30 text-danger'
+        }`}
+        role="status"
+        aria-live="polite"
+      >
+        {connected ? <Wifi className="w-3.5 h-3.5" aria-hidden="true" /> : <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />}
+        {connected ? 'Live' : 'Reconnecting…'}
       </div>
 
-      {/* Session Closing Banner */}
+      {/* Session closing banner */}
       <AnimatePresence>
         {sessionClosing && (
           <motion.div
             initial={{ opacity: 0, y: -60 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -60 }}
-            className="fixed top-0 left-0 right-0 z-50 bg-warning-pale border-b-2 border-amber-300 px-6 py-3 flex items-center gap-3"
+            className="fixed top-0 left-0 right-0 z-50 bg-warning-pale border-b border-warning/40 px-6 py-3 flex items-center gap-3"
+            role="alert"
           >
-            <Clock className="w-5 h-5 text-amber-600 animate-pulse" />
-            <p className="text-sm font-medium text-amber-800">{closingMessage} Please complete current orders.</p>
+            <Clock className="w-5 h-5 text-warning animate-pulse" aria-hidden="true" />
+            <p className="text-sm font-medium text-warning">{closingMessage} Please complete current orders.</p>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* No Active Session Overlay */}
+      {/* No active session overlay */}
       <AnimatePresence>
         {!hasSession && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm z-40 flex items-center justify-center"
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm z-40 flex items-center justify-center p-4"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="session-gate-title"
           >
             <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
+              initial={{ scale: 0.96, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              className="bg-white rounded-3xl p-10 text-center max-w-sm mx-4 shadow-modal"
+              className="bg-surface-1 border border-edge rounded-2xl p-8 text-center max-w-sm w-full shadow-modal"
             >
-              <div className="w-20 h-20 bg-surface-2 rounded-full flex items-center justify-center mx-auto mb-6">
-                <Clock className="w-10 h-10 text-text-muted animate-pulse-soft" />
+              <div className="w-16 h-16 bg-surface-2 rounded-full flex items-center justify-center mx-auto mb-5">
+                <Clock className="w-8 h-8 text-brand" aria-hidden="true" />
               </div>
-              <h2 className="font-display text-2xl font-bold text-text-primary mb-3">No Active Session</h2>
-              <p className="text-text-secondary">
-                Waiting for an admin to open a session. This screen will update automatically.
+              <h2 id="session-gate-title" className="font-display text-xl font-semibold text-ink-primary mb-2">
+                No active session
+              </h2>
+              <p className="text-sm text-ink-secondary leading-relaxed">
+                Waiting for an admin to open a session. This screen updates automatically.
               </p>
-              <div className="mt-6 flex gap-1 justify-center">
+              <div className="mt-6 flex gap-1.5 justify-center" aria-hidden="true">
                 {[0, 1, 2].map((i) => (
                   <motion.div
                     key={i}
-                    className="w-2 h-2 rounded-full bg-brand-main"
-                    animate={{ scale: [1, 1.5, 1] }}
-                    transition={{ duration: 1.2, repeat: Infinity, delay: i * 0.2 }}
+                    className="w-2 h-2 rounded-full bg-brand"
+                    animate={{ opacity: [0.3, 1, 0.3] }}
+                    transition={{ duration: 1.4, repeat: Infinity, delay: i * 0.2 }}
                   />
                 ))}
               </div>

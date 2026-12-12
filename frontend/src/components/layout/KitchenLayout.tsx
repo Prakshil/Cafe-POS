@@ -22,66 +22,66 @@ export default function KitchenLayout() {
   useSSE({
     onPaymentConfirmed: (payload) => {
       if (payload?.source === 'ONLINE_SELF_ORDER') {
-        addToast('success', payload?.message || `Online Payment Received for Order #${payload?.orderNumber || ''}`);
+        addToast('success', payload?.message || `Online payment received for order #${payload?.orderNumber || ''}`);
       }
     },
     onOrderReadyToServe: (payload) => {
-      addToast('info', payload?.message || `Waiter notified: Order #${payload?.orderNumber || ''} is ready to serve`);
+      addToast('info', payload?.message || `Waiter notified: order #${payload?.orderNumber || ''} is ready to serve`);
     },
   });
 
   const userInitial = (user?.name || 'K')[0].toUpperCase();
-  const timeStr = time.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const timeParts = time.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).split(':');
 
   return (
-    <div className="min-h-screen flex dot-grid" style={{ backgroundColor: '#0A0A0A' }}>
-      {/* Icon sidebar */}
-      <aside className="w-14 flex flex-col items-center py-5 shrink-0 border-r border-edge" style={{ backgroundColor: '#0D0D0D' }}>
-        {/* Logo icon */}
-        <div className="w-8 h-8 bg-neon-pink rounded flex items-center justify-center mb-8"
-             style={{ boxShadow: '2px 2px 0px rgba(255,45,120,0.4)' }}>
-          <Zap className="w-4 h-4 text-white" strokeWidth={2.5} />
+    <div className="min-h-screen flex bg-surface-0">
+      <aside className="w-16 flex flex-col items-center py-5 shrink-0 border-r border-edge bg-surface-1">
+        <div className="w-9 h-9 bg-brand rounded-lg flex items-center justify-center mb-8">
+          <Zap className="w-5 h-5 text-brand-fg" strokeWidth={2.5} aria-hidden="true" />
         </div>
 
         <div className="flex-1 flex flex-col items-center gap-4">
-          <div className="w-9 h-9 bg-surface-2 border border-[rgba(255,45,120,0.3)] rounded flex items-center justify-center text-neon-pink"
-               title="Kitchen Queue">
-            <ChefHat className="w-4 h-4" />
+          <div
+            className="w-10 h-10 bg-brand-pale border border-brand/30 rounded-lg flex items-center justify-center text-brand"
+            title="Kitchen queue"
+          >
+            <ChefHat className="w-5 h-5" aria-hidden="true" />
           </div>
         </div>
 
-        {/* Bottom */}
         <div className="flex flex-col items-center gap-3">
-          <div className="text-[9px] font-mono text-ink-muted text-center leading-tight">
-            {timeStr.split(':')[0]}:{timeStr.split(':')[1]}
+          <div className="font-mono text-xs text-ink-muted text-center leading-tight tabular-nums" aria-label="Current time">
+            {timeParts[0]}:{timeParts[1]}
             <br />
-            <span className="text-neon-pink">{timeStr.split(':')[2]}</span>
+            <span className="text-brand">{timeParts[2]}</span>
           </div>
-          <div className="w-7 h-7 bg-neon-pink rounded flex items-center justify-center text-white text-[10px] font-black">
+          <div
+            className="w-8 h-8 bg-brand rounded-lg flex items-center justify-center text-brand-fg text-xs font-semibold"
+            title={user?.name || user?.email || 'Kitchen'}
+          >
             {userInitial}
           </div>
           <button
             onClick={async () => { await logout(); navigate('/login'); }}
-            className="text-ink-muted hover:text-danger transition-colors"
-            title="Logout"
+            className="grid place-items-center w-9 h-9 rounded-lg text-ink-muted hover:text-danger hover:bg-surface-2 transition-colors"
+            aria-label="Log out"
+            title="Log out"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-4 h-4" />
           </button>
         </div>
       </aside>
 
-      <div className="flex-1 flex flex-col h-screen overflow-hidden">
-        {/* Header bar */}
-        <header className="border-b border-edge px-6 py-3 flex items-center justify-between shrink-0"
-                style={{ backgroundColor: '#0D0D0D' }}>
-          <div>
-            <span className="text-sm font-black tracking-[-0.02em] text-white">INDUS POS</span>
-            <span className="ml-2 text-[9px] font-black tracking-[0.15em] uppercase text-neon-orange">Kitchen</span>
+      <div className="flex-1 flex flex-col h-screen overflow-hidden min-w-0">
+        <header className="border-b border-edge bg-surface-1 px-4 sm:px-6 py-3 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-baseline gap-2 min-w-0">
+            <span className="text-sm font-semibold text-ink-primary whitespace-nowrap">Indus POS</span>
+            <span className="text-2xs font-semibold tracking-wide uppercase text-brand">Kitchen</span>
           </div>
           <div className="flex items-center gap-4">
-            <div className="flex items-center gap-2">
-              <span className="status-dot active" />
-              <span className="text-[10px] font-bold uppercase tracking-[0.1em] text-neon-mint">Live Queue</span>
+            <div className="hidden sm:flex items-center gap-2">
+              <span className="status-dot active" aria-hidden="true" />
+              <span className="text-2xs font-semibold uppercase tracking-wide text-success">Live queue</span>
             </div>
             <BranchSelector />
           </div>
@@ -90,7 +90,7 @@ export default function KitchenLayout() {
         <motion.main
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          className="flex-1 p-6 overflow-auto"
+          className="flex-1 p-4 sm:p-6 overflow-auto"
         >
           <Outlet />
         </motion.main>
