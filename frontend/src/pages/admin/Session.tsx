@@ -25,7 +25,7 @@ export default function Session() {
         api.get(`/session/history?branchId=${selectedBranchId}`)
       ]);
       setActiveSession(active.data); setHistory(hist.data);
-    } catch {} finally { setLoading(false); }
+    } catch { /* keep last */ } finally { setLoading(false); }
   };
 
   useEffect(() => { fetchData(); }, [selectedBranchId]);
@@ -41,7 +41,7 @@ export default function Session() {
     if (!selectedBranchId) return;
     if (!confirm('Close the current session? Staff will be blocked from creating new orders.')) return;
     setActionLoading(true);
-    try { await api.post('/session/close', { branchId: selectedBranchId }); addToast('info', 'Session is closing...'); fetchData(); }
+    try { await api.post('/session/close', { branchId: selectedBranchId }); addToast('info', 'Session is closing…'); fetchData(); }
     catch (err: any) { addToast('error', err.response?.data?.error || 'Failed'); } finally { setActionLoading(false); }
   };
 
@@ -50,26 +50,25 @@ export default function Session() {
   return (
     <div>
       {/* Header */}
-      <div className="mb-8">
-        <p className="text-[10px] font-black tracking-[0.2em] uppercase text-neon-pink mb-1">Admin Console</p>
-        <h1 className="text-3xl font-black tracking-[-0.03em] text-white uppercase">Session</h1>
-        <p className="text-xs text-ink-muted mt-1 font-medium">Manage POS sessions for this branch</p>
+      <div className="mb-6">
+        <p className="text-xs font-medium text-brand mb-1">Admin console</p>
+        <h1 className="font-display text-2xl font-semibold text-ink-primary">Session</h1>
+        <p className="text-sm text-ink-muted mt-0.5">Manage POS sessions for this branch.</p>
       </div>
 
       {activeSession ? (
-        <div className="p-6 mb-8 bg-surface-2 border border-edge rounded"
-             style={{ boxShadow: '4px 4px 0px #00FFB3', borderTop: '2px solid #00FFB3' }}>
-          <div className="flex items-center justify-between">
+        <section className="p-5 sm:p-6 mb-6 bg-surface-1 border border-success/30 rounded-xl shadow-soft">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="flex items-center gap-4">
-              <div className="w-11 h-11 bg-[rgba(0,255,179,0.12)] border border-[rgba(0,255,179,0.25)] rounded flex items-center justify-center">
-                <Play className="w-5 h-5 text-neon-mint" />
+              <div className="w-12 h-12 bg-success-pale border border-success/25 rounded-xl grid place-items-center shrink-0">
+                <Play className="w-5 h-5 text-success" aria-hidden="true" />
               </div>
               <div>
-                <div className="flex items-center gap-3 mb-0.5">
-                  <h2 className="text-sm font-black tracking-[0.04em] uppercase text-white">Session Active</h2>
+                <div className="flex items-center gap-3 mb-2">
+                  <h2 className="font-display text-base font-semibold text-ink-primary">Session active</h2>
                   <Badge variant="success" dot>Live</Badge>
                 </div>
-                <p className="text-xs text-ink-muted">
+                <p className="text-sm text-ink-muted">
                   Opened {formatDateTime(activeSession.openedAt)} by{' '}
                   <span className="text-ink-secondary font-medium">
                     {activeSession.openedBy?.name || activeSession.openedBy?.email}
@@ -77,63 +76,57 @@ export default function Session() {
                 </p>
               </div>
             </div>
-            <Button variant="danger" icon={<Square className="w-3.5 h-3.5" />} loading={actionLoading} onClick={handleClose}>
-              Close Session
+            <Button variant="danger" icon={<Square className="w-4 h-4" />} loading={actionLoading} onClick={handleClose} className="w-fit">
+              Close session
             </Button>
           </div>
-        </div>
+        </section>
       ) : (
-        <div className="p-14 text-center mb-8 bg-surface-2 border border-edge rounded"
-             style={{ boxShadow: '4px 4px 0px #FF2D78' }}>
-          <div className="w-14 h-14 bg-surface-3 border border-edge rounded mx-auto flex items-center justify-center mb-5">
-            <Clock className="w-7 h-7 text-ink-muted" />
+        <section className="p-14 text-center mb-6 bg-surface-1 border border-edge rounded-xl shadow-soft">
+          <div className="w-14 h-14 bg-surface-3 border border-edge rounded-xl mx-auto grid place-items-center mb-5">
+            <Clock className="w-7 h-7 text-ink-disabled" aria-hidden="true" />
           </div>
-          <h2 className="text-lg font-black tracking-[-0.01em] uppercase text-white mb-2">No Active Session</h2>
-          <p className="text-xs text-ink-muted mb-7 font-medium">Open a session to start taking orders at this branch</p>
+          <h2 className="font-display text-lg font-semibold text-ink-primary mb-1.5">No active session</h2>
+          <p className="text-sm text-ink-muted mb-6">Open a session to start taking orders at this branch.</p>
           <Button size="lg" icon={<Play className="w-4 h-4" />} loading={actionLoading} onClick={handleOpen}>
-            Open Session
+            Open session
           </Button>
-        </div>
+        </section>
       )}
 
-      {/* Session History */}
+      {/* History */}
       {history.length > 0 && (
-        <div className="bg-surface-2 border border-edge rounded overflow-hidden"
-             style={{ boxShadow: '4px 4px 0px #FFE600' }}>
-          <div className="px-6 py-4 border-b border-edge flex items-center gap-2">
-            <Zap className="w-3.5 h-3.5 text-neon-yellow" />
-            <h2 className="text-xs font-black tracking-[0.1em] uppercase text-white">Session History</h2>
+        <section className="bg-surface-1 border border-edge rounded-xl overflow-hidden shadow-soft">
+          <div className="px-5 py-4 border-b border-edge flex items-center gap-2">
+            <Zap className="w-4 h-4 text-warning" aria-hidden="true" />
+            <h2 className="font-display text-base font-semibold text-ink-primary">Session history</h2>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full">
+            <table className="w-full min-w-[760px]">
               <thead>
-                <tr className="border-b border-edge bg-surface-1">
-                  {['Opened', 'Closed', 'Opened By', 'Orders', 'Total Sales', 'Status'].map(h => (
-                    <th key={h} className="px-5 py-3 text-left text-[10px] font-black tracking-[0.12em] uppercase text-ink-muted">
-                      {h}
-                    </th>
+                <tr className="bg-surface-2 border-b border-edge">
+                  {['Opened', 'Closed', 'Opened by', 'Orders', 'Total sales', 'Status'].map(h => (
+                    <th key={h} className="px-5 py-3 text-left text-xs font-medium text-ink-muted whitespace-nowrap">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-edge">
                 {history.map(s => (
-                  <tr key={s.id} className="hover:bg-[rgba(255,45,120,0.04)] transition-colors">
-                    <td className="px-5 py-3 text-xs text-ink-primary font-medium">{formatDateTime(s.openedAt)}</td>
-                    <td className="px-5 py-3 text-xs text-ink-secondary">{s.closedAt ? formatDateTime(s.closedAt) : '—'}</td>
-                    <td className="px-5 py-3 text-xs text-ink-secondary">{s.openedBy?.name || s.openedBy?.email}</td>
-                    <td className="px-5 py-3 text-xs font-bold text-ink-primary">{s._count?.orders || 0}</td>
-                    <td className="px-5 py-3 text-xs font-black text-neon-mint">{formatCurrency(s.totalSales)}</td>
+                  <tr key={s.id} className="hover:bg-surface-2/60 transition-colors">
+                    <td className="px-5 py-3 text-sm text-ink-primary whitespace-nowrap">{formatDateTime(s.openedAt)}</td>
+                    <td className="px-5 py-3 text-sm text-ink-secondary whitespace-nowrap">{s.closedAt ? formatDateTime(s.closedAt) : '—'}</td>
+                    <td className="px-5 py-3 text-sm text-ink-secondary">{s.openedBy?.name || s.openedBy?.email}</td>
+                    <td className="px-5 py-3 text-sm font-medium text-ink-primary tabular-nums">{s._count?.orders || 0}</td>
+                    <td className="px-5 py-3 text-sm font-semibold text-success tabular-nums">{formatCurrency(s.totalSales)}</td>
                     <td className="px-5 py-3">
-                      <Badge variant={s.isActive ? 'success' : 'neutral'} dot>
-                        {s.isActive ? 'Active' : 'Closed'}
-                      </Badge>
+                      <Badge variant={s.isActive ? 'success' : 'neutral'} dot>{s.isActive ? 'Active' : 'Closed'}</Badge>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </div>
+        </section>
       )}
     </div>
   );

@@ -10,24 +10,33 @@ import type { PaymentConfig as PaymentConfigType } from '../../types';
 const methodConfig = [
   {
     key: 'cashEnabled' as keyof PaymentConfigType,
-    icon: <Banknote className="w-5 h-5" />,
+    icon: <Banknote className="w-5 h-5" aria-hidden="true" />,
     label: 'Cash',
-    desc: 'Accept cash payments with exact change calculation',
-    color: '#00FFB3',
+    desc: 'Accept cash payments with exact change calculation.',
+    chip: 'bg-success-pale text-success',
+    ring: 'border-success/40',
+    toggle: 'bg-success',
+    text: 'text-success',
   },
   {
     key: 'cardEnabled' as keyof PaymentConfigType,
-    icon: <CreditCard className="w-5 h-5" />,
+    icon: <CreditCard className="w-5 h-5" aria-hidden="true" />,
     label: 'Card / POS',
-    desc: 'Accept debit and credit card payments via terminal',
-    color: '#38BDF8',
+    desc: 'Accept debit and credit card payments via terminal.',
+    chip: 'bg-info-pale text-info',
+    ring: 'border-info/40',
+    toggle: 'bg-info',
+    text: 'text-info',
   },
   {
     key: 'upiEnabled' as keyof PaymentConfigType,
-    icon: <Smartphone className="w-5 h-5" />,
+    icon: <Smartphone className="w-5 h-5" aria-hidden="true" />,
     label: 'UPI',
-    desc: 'Accept UPI payments with scannable QR code',
-    color: '#FF2D78',
+    desc: 'Accept UPI payments with a scannable QR code.',
+    chip: 'bg-brand-pale text-brand',
+    ring: 'border-brand/40',
+    toggle: 'bg-brand',
+    text: 'text-brand',
   },
 ];
 
@@ -57,59 +66,52 @@ export default function PaymentConfig() {
   return (
     <div>
       {/* Header */}
-      <div className="flex items-end justify-between mb-8">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6">
         <div>
-          <p className="text-[10px] font-black tracking-[0.2em] uppercase text-neon-pink mb-1">Admin Console</p>
-          <h1 className="text-3xl font-black tracking-[-0.03em] text-white uppercase">Payment Methods</h1>
-          <p className="text-xs text-ink-muted mt-1 font-medium">Configure accepted payment modes for your staff</p>
+          <p className="text-xs font-medium text-brand mb-1">Admin console</p>
+          <h1 className="font-display text-2xl font-semibold text-ink-primary">Payment methods</h1>
+          <p className="text-sm text-ink-muted mt-0.5">Configure accepted payment modes for your staff.</p>
         </div>
-        <Button icon={<Save className="w-3.5 h-3.5" />} loading={saving} onClick={handleSave}>
-          Save Changes
+        <Button icon={<Save className="w-4 h-4" />} loading={saving} onClick={handleSave} className="w-fit">
+          Save changes
         </Button>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        {methodConfig.map(({ key, icon, label, desc, color }) => {
+        {methodConfig.map(({ key, icon, label, desc, chip, ring, toggle, text }) => {
           const enabled = !!config[key];
           return (
-            <div
+            <section
               key={key}
-              className="bg-surface-2 border border-edge rounded p-6 transition-all duration-100"
-              style={{
-                boxShadow: enabled ? `4px 4px 0px ${color}` : '4px 4px 0px #2A2A2A',
-                borderTop: enabled ? `2px solid ${color}` : '2px solid #2A2A2A',
-              }}
+              className={`bg-surface-1 border rounded-xl p-5 shadow-soft transition-colors ${enabled ? ring : 'border-edge'}`}
             >
               {/* Header */}
-              <div className="flex items-center justify-between mb-5">
-                <div className="flex items-center gap-3">
-                  <div
-                    className="w-10 h-10 rounded flex items-center justify-center"
-                    style={{
-                      backgroundColor: enabled ? `${color}18` : '#2A2A2A',
-                      color: enabled ? color : '#505050',
-                      border: `1px solid ${enabled ? color + '30' : '#2A2A2A'}`,
-                    }}
-                  >
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className={`w-10 h-10 rounded-lg grid place-items-center shrink-0 ${enabled ? chip : 'bg-surface-3 text-ink-disabled'}`}>
                     {icon}
                   </div>
-                  <h3 className="text-sm font-black tracking-[0.04em] uppercase text-white">{label}</h3>
+                  <h2 className="text-sm font-semibold text-ink-primary truncate">{label}</h2>
                 </div>
+
                 {/* Toggle */}
                 <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  aria-label={`${label} payments`}
                   onClick={() => setConfig({ ...config, [key]: !enabled })}
-                  className="relative w-12 h-6 rounded-sm transition-colors"
-                  style={{ backgroundColor: enabled ? color : '#2A2A2A', border: `1px solid ${enabled ? color : '#3A3A3A'}` }}
+                  className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${enabled ? toggle : 'bg-surface-4'}`}
                 >
-                  <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-sm shadow transition-transform ${enabled ? 'translate-x-6' : ''}`}>
-                    {enabled && <Check className="w-3 h-3 text-surface-1 m-1" />}
+                  <span className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm grid place-items-center transition-transform ${enabled ? 'translate-x-5' : ''}`}>
+                    {enabled && <Check className="w-3 h-3 text-surface-0" aria-hidden="true" />}
                   </span>
                 </button>
               </div>
 
-              <p className="text-xs text-ink-muted leading-relaxed mb-4">{desc}</p>
+              <p className="text-sm text-ink-muted leading-relaxed mb-4">{desc}</p>
 
-              {/* UPI extra fields */}
+              {/* UPI fields */}
               {key === 'upiEnabled' && enabled && (
                 <div className="space-y-3 pt-4 border-t border-edge">
                   <Input
@@ -119,7 +121,7 @@ export default function PaymentConfig() {
                     onChange={(e) => setConfig({ ...config, upiId: e.target.value })}
                   />
                   <Input
-                    label="Display Name"
+                    label="Display name"
                     placeholder="Indus Cafe"
                     value={config.upiName || ''}
                     onChange={(e) => setConfig({ ...config, upiName: e.target.value })}
@@ -127,20 +129,12 @@ export default function PaymentConfig() {
                 </div>
               )}
 
-              {/* Status pill */}
-              <div className="flex items-center gap-1.5">
-                <span
-                  className="w-1.5 h-1.5 rounded-full"
-                  style={{ backgroundColor: enabled ? color : '#505050' }}
-                />
-                <span
-                  className="text-[10px] font-black uppercase tracking-[0.12em]"
-                  style={{ color: enabled ? color : '#505050' }}
-                >
-                  {enabled ? 'Enabled' : 'Disabled'}
-                </span>
+              {/* Status */}
+              <div className={`flex items-center gap-2 mt-4 ${enabled ? text : 'text-ink-muted'}`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${enabled ? toggle : 'bg-ink-disabled'}`} aria-hidden="true" />
+                <span className="text-xs font-medium">{enabled ? 'Enabled' : 'Disabled'}</span>
               </div>
-            </div>
+            </section>
           );
         })}
       </div>
