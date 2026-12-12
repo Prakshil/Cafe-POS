@@ -1,769 +1,265 @@
-# Café POS — Full Implementation Plan
+# Café POS — Architecture & Implementation Status
 
-> **Goal**: Build a production-grade, full-stack Restaurant POS system with role-based dashboards (Admin, Waiter, Kitchen, Cashier), realtime SSE updates, UPI/Cash/Card payments, and a stunning green-themed design system.
+> **Status: Phase 4 complete.** This document describes the system as it is
+> actually built. It replaces the original pre-implementation proposal (which
+> assumed a green light theme, paise arithmetic, and Razorpay-only UPI).
+>
+> Last updated for the Phase 4 hardening pass.
 
-## Tech Stack Summary
+## Product summary
+
+A full-stack restaurant point-of-sale for a multi-branch café. It covers the
+full service loop:
+
+- **Admin** — branches, staff invites and roles, catalogue, floors/tables,
+  payment settings, POS sessions, monthly reports.
+- **Waiter** — floor view, order taking with variants/toppings, status updates,
+  payment initiation.
+- **Kitchen** — live order queue across item statuses.
+- **Cashier** — pending payment confirmation, cash tendering/change, history.
+- **Guest** — public self-order kiosk per table with UPI/cash checkout.
+
+Realtime updates reach every role over Server-Sent Events.
+
+## Tech stack
 
 | Layer | Technology |
 |-------|-----------|
-| Frontend | React 18 + TypeScript + Vite |
-| Styling | Tailwind CSS + CSS custom properties |
-| State | Zustand (global) + React Query (server) |
+| Frontend | React 19 + TypeScript + Vite 8 |
+| Styling | Tailwind CSS 3.4.17 + CSS custom properties (dark, warm-charcoal theme) |
+| State | Zustand 5 (client) + TanStack React Query 5 (server) |
 | Animation | Framer Motion |
-| Charts | Recharts |
-| Backend | Node.js + Express + TypeScript |
-| ORM/DB | Prisma + PostgreSQL |
-| Auth | JWT (access 15min + refresh 7d, httpOnly) |
+| Charts / export | Recharts · jsPDF + jspdf-autotable |
+| Backend | Node.js + Express 4 + TypeScript (ES2022, NodeNext) |
+| Validation | Zod 4 |
+| Database | PostgreSQL via Prisma 6 |
+| Auth | JWT access token (15m) + refresh token (7d, httpOnly cookie) + 60s SSE ticket |
 | Realtime | Server-Sent Events (SSE) |
-| Payments | Razorpay webhook (test mode) for UPI |
+| Payments | Cash, Card, UPI QR; demo confirmation / Razorpay webhook |
 
----
-
-## User Review Required
-
-> [!IMPORTANT]
-> **PostgreSQL**: You need a running PostgreSQL instance. Provide a connection string (e.g. `postgresql://user:pass@localhost:5432/cafepos`) or confirm you want a Docker Compose setup included.
-
-> [!IMPORTANT]
-> **SMTP / Email**: Staff invite flow requires email. Provide Gmail app password / SMTP credentials, or confirm you want a dev-mode fallback that logs invite links to console.
-
-> [!IMPORTANT]
-> **Razorpay**: UPI auto-confirm requires Razorpay test-mode keys. Provide `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`, or confirm UPI should work in mock/manual mode initially.
-
-> [!WARNING]
-> **Tailwind CSS**: Your spec requests Tailwind CSS. The default web dev guidelines prefer vanilla CSS, but since you explicitly specified Tailwind, I'll use **Tailwind CSS v3** with a custom theme extending your design tokens. Confirm if you'd prefer v4.
-
----
-
-## Proposed Changes
-
-The implementation follows the 22-step order from the spec. Each phase is a self-contained unit with its own files, tests, and verification.
-
----
-
-### Phase 0 — Project Scaffolding & Monorepo Setup
-
-Set up the monorepo structure, install all dependencies, and configure tooling.
-
-#### [NEW] Root files
-- `package.json` — workspace root (npm workspaces: `frontend`, `backend`)
-- `.gitignore` — Node, Prisma, env, uploads
-- `.env.example` — all required env vars documented
-- `README.md` — project overview, setup instructions
-
-#### [NEW] `/backend/` scaffold
-- `package.json` — Express, Prisma, bcrypt, jsonwebtoken, nodemailer, cors, dotenv, cookie-parser
-- `tsconfig.json` — strict mode, ES2022, module NodeNext
-- `src/index.ts` — Express app entry, middleware chain, route mounting
-- `src/lib/prisma.ts` — Prisma client singleton
-- `src/lib/jwt.ts` — `signAccess()`, `signRefresh()`, `verifyToken()`
-- `src/lib/mailer.ts` — Nodemailer transporter factory
-- `src/lib/constants.ts` — `ADMIN_EMAILS`, status enums, error codes
-- `src/types/index.ts` — Express request augmentation (req.user, req.session)
-
-#### [NEW] `/frontend/` scaffold
-- Vite + React + TypeScript via `npx create-vite`
-- `tailwind.config.ts` — full design system theme (colors, fonts, border-radius)
-- `postcss.config.js`
-- `src/index.css` — Tailwind directives + CSS custom properties (all `--brand-*`, `--surface-*`, etc.)
-- `src/main.tsx` — React root + QueryClientProvider + Router
-- `src/lib/api.ts` — Axios instance with interceptors (auto-refresh, error normalization)
-- `src/lib/queryClient.ts` — React Query client config
-- `src/lib/formatters.ts` — `formatCurrency()`, `formatTime()`, `formatDuration()`
-- `src/types/index.ts` — all shared TypeScript types matching Prisma models
-
-**Verification**: Both `npm run dev` (frontend) and `npm run dev` (backend) start without errors.
-
----
-
-### Phase 1 — Prisma Schema + DB Migrations + Seed
-
-#### [NEW] `/backend/prisma/schema.prisma`
-Full schema as specified:
-- `User` (id, email, name, password, role, status, emailVerified, verifyToken)
-- `PosSession` (id, openedAt, closedAt, isActive, openedById, totalSales)
-- `Floor` (id, name) → `Table` (id, number, seats, shape, posX, posY, isActive, floorId)
-- `Category` (id, name, icon) → `Product` (id, name, price, description, imageUrl, isActive, taxPercent, categoryId)
-- `Variant` (id, name, options JSON, productId)
-- `Topping` (id, name, price, productId)
-- `Order` (id, orderNumber, status, tableId, waiterId, sessionId, notes) → `OrderItem` (id, orderId, productId, name, unitPrice, quantity, variants JSON, toppings JSON, subtotal, isDone)
-- `Payment` (id, orderId, method, status, amount, amountTendered, change, upiQrData, razorpayId, confirmedById)
-- `PaymentConfig` (singleton, cashEnabled, cardEnabled, upiEnabled, upiId, upiName)
-- All enums: `Role`, `UserStatus`, `TableShape`, `OrderStatus`, `PaymentMethod`, `PaymentStatus`
-
-> [!NOTE]
-> All monetary values stored as `Float` in Prisma but treated as **paise (integer × 100)** in application logic. A `toPaise()` / `fromPaise()` utility will handle conversion.
-
-#### [NEW] `/backend/prisma/seed.ts`
-- Seed admin users from `ADMIN_EMAILS` with bcrypt-hashed default password
-- Seed a default `PaymentConfig` singleton (cash + card enabled, UPI disabled)
-- Seed sample floor ("Ground Floor") with 6 tables
-- Seed sample categories ("Coffee", "Tea", "Snacks", "Desserts") with 3-4 products each
-
-**Verification**: `npx prisma migrate dev` runs cleanly, `npx prisma db seed` populates data, Prisma Studio shows all tables.
-
----
-
-### Phase 2 — Auth Routes
-
-#### [NEW] `/backend/src/routes/auth.ts`
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/auth/login` | POST | Validate email+password, return access token in body + refresh token in httpOnly cookie |
-| `/api/auth/logout` | POST | Clear refresh cookie |
-| `/api/auth/refresh` | POST | Read refresh cookie → issue new access + refresh pair |
-| `/api/auth/verify-email` | GET | `?token=` → verify JWT → set `emailVerified=true`, `status=ACTIVE` |
-| `/api/auth/set-password` | POST | `{token, password, confirmPassword}` → hash + save → redirect info |
-| `/api/auth/me` | GET | Return current user from JWT (requires auth middleware) |
-
-**Key details**:
-- Access token: 15min expiry, contains `{userId, role, email}`
-- Refresh token: 7 day expiry, httpOnly, secure, sameSite=strict
-- Login: bcrypt compare, check `status !== DISABLED`, check `emailVerified`
-- `set-password`: verify invite token → update password + set emailVerified + status=ACTIVE
-
-**Verification**: Postman/curl tests for full login → refresh → me → logout flow.
-
----
-
-### Phase 3 — Role Middleware + Session-Required Middleware
-
-#### [NEW] `/backend/src/middleware/authenticate.ts`
-- Extract Bearer token from Authorization header
-- Verify JWT → attach `req.user = { id, role, email }`
-- 401 on missing/invalid/expired token
-
-#### [NEW] `/backend/src/middleware/authorize.ts`
-- Factory: `authorize(...roles: Role[])` → 403 if `req.user.role` not in allowed roles
-
-#### [NEW] `/backend/src/middleware/sessionRequired.ts`
-- Query DB for active `PosSession`
-- If none → 403 `{ error: "No active session", code: "SESSION_REQUIRED" }`
-- Attach `req.session = activeSession`
-- Used on order creation, table operations, etc.
-
-**Verification**: Unit tests confirming correct 401/403 responses for each middleware.
-
----
-
-### Phase 4 — SSE Service (Event Bus + Per-Client Streams)
-
-#### [NEW] `/backend/src/services/sse.service.ts`
+## Repository layout
 
 ```
-SSEService (singleton):
-  - clients: Map<string, { res: Response, userId: string, role: Role }>
-  - addClient(userId, role, res) → assign unique clientId, set headers, keepalive
-  - removeClient(clientId)
-  - broadcast(event, data, targetRoles?: Role[], targetUserIds?: string[])
-  - Events: order:created, order:status_updated, payment:confirmed,
-            session:closing, session:closed, session:opened, table:updated
+Cafe-POS/
+├── package.json                # npm workspaces: frontend, backend
+├── .env.example                # documented runtime configuration
+├── backend/
+│   ├── prisma/
+│   │   ├── schema.prisma       # models + enums (generated client in prisma/generated)
+│   │   └── seed*.mjs|ts        # users, catalogue, historical data
+│   ├── src/
+│   │   ├── index.ts            # Express app + route mounting
+│   │   ├── env.ts              # environment validation
+│   │   ├── lib/                # prisma, jwt, money, pricing, validation, errors, ...
+│   │   ├── middleware/         # authenticate, authorize, sessionRequired, rateLimit, ...
+│   │   ├── routes/             # auth, admin, session, products, floors, orders, payments, ...
+│   │   ├── services/           # sse, payment, session, email, payment-config, product-image
+│   │   └── types/              # Express Request augmentation
+│   └── eslint.config.mjs       # flat ESLint config (src only)
+└── frontend/
+    └── src/
+        ├── App.tsx             # lazy-loaded route table + Suspense
+        ├── components/         # ui/ primitives, shared/ domain widgets, layout/ shells
+        ├── hooks/              # useSSE, etc.
+        ├── lib/                # api, queryClient, formatters, money, sse, chartTheme, errors
+        ├── pages/              # auth, admin, waiter, kitchen, cashier, public
+        ├── store/              # Zustand auth/branch/toast stores
+        └── types/              # shared API/domain types
 ```
 
-#### [NEW] `/backend/src/routes/events.ts`
-- `GET /api/events` — requires auth, establishes SSE connection
-- Sets headers: `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `Connection: keep-alive`
-- Sends heartbeat every 30s to keep connection alive
-- On `req.close` → removes client
+## Domain model
 
-**Key details**:
-- Role-based filtering: kitchen only gets `order:created` + `order:status_updated`
-- User-based filtering: waiters only get events for their own orders
-- Heartbeat: `event: ping\ndata: {}\n\n` every 30s
+Prisma models: `Branch`, `User`, `PosSession`, `Floor`, `Table`, `Category`,
+`Product`, `Variant`, `Topping`, `Order`, `OrderItem`, `Payment`,
+`PaymentConfig`.
 
-**Verification**: Open SSE in browser DevTools, confirm heartbeat, trigger test event.
+Enums: `Role`, `UserStatus`, `TableShape`, `OrderStatus`, `PaymentMethod`,
+`PaymentStatus`, `ItemStatus`.
 
----
+Notable rules:
 
-### Phase 5 — Admin: Staff Invite (Email SMTP End-to-End)
+- **Branches** scope floors, tables, sessions, orders, and user membership.
+  Categories and products are global; payments config is a global singleton.
+- **Order status:** `CREATED → SENT → PENDING → COOKING → READY → SERVED →
+  PAYMENT_PENDING → PAID`, plus `CANCELLED`. Transitions are enforced server-side
+  by role (`ORDER_STATUS_TRANSITIONS`), and item statuses move independently
+  (`PENDING → COOKING → READY → SERVED`).
+- **Snapshots:** `OrderItem` stores the product name, unit price, variant/topping
+  selections, subtotal and tax at order time, so later catalogue edits never
+  rewrite history.
+- **Order numbers:** `ORD-YYYYMMDD-HHMMSSmmm-XXXX` generated with a crypto
+  random suffix and retried on the unique constraint.
 
-#### [NEW] `/backend/src/routes/admin.ts` (staff section)
+### Money handling
 
-| Endpoint | Method | Auth | Description |
-|----------|--------|------|-------------|
-| `/api/admin/staff` | GET | ADMIN | List all staff |
-| `/api/admin/staff` | POST | ADMIN | Invite: `{email, role}` → create user PENDING, send email |
-| `/api/admin/staff/:id` | DELETE | ADMIN | Soft-delete (set DISABLED) |
-| `/api/admin/staff/:id/role` | PATCH | ADMIN | Change role |
-| `/api/admin/staff/:id/resend-invite` | POST | ADMIN | Re-generate token, re-send email |
+All monetary columns are `Float` in Postgres and are treated as **rupees**.
+Arithmetic goes through `backend/src/lib/money.ts`:
 
-#### [NEW] `/backend/src/services/email.service.ts`
-- `sendInviteEmail(email, role, token)` — HTML email with "Set your password" button linking to `/set-password?token=xxx`
-- `sendPasswordResetEmail(email, token)` — future use
-- Dev fallback: if no SMTP configured, log the invite URL to console
+- `roundMoney()` rounds to paise (2 dp) and collapses float drift.
+- `sumMoney()`, `percentOf()`, `calculateTax()` round at each boundary.
 
-**Verification**: Invite a test email → receive email → click link → set password → login succeeds.
+The frontend formats amounts with `formatCurrency()` and never performs
+authoritative pricing; the server reprices every order from the catalogue in
+`pricing.ts`.
 
----
+## Auth, sessions, and access control
 
-### Phase 6 — Admin: Session Open/Close + Session Gate Logic
+- Login returns an access token plus an httpOnly refresh cookie scoped to
+  `/api/auth`.
+- Access tokens carry `{ userId, role, email }`; refresh and invite tokens use
+  separate secrets.
+- `authenticate` verifies the token, loads the user with branches, and rejects
+  disabled accounts.
+- `authorize(...roles)` gates routes by role.
+- `sessionRequired` blocks order/session-sensitive writes unless the selected
+  branch has an active `PosSession`.
+- Branch-scoped requests pass `X-Branch-Id`; `assertBranchAccess` verifies the
+  user belongs to that branch.
+- SSE uses a short-lived ticket (`/api/events?ticket=...`) because the native
+  EventSource API cannot send an `Authorization` header.
 
-#### [NEW] `/backend/src/routes/session.ts`
+## Payments
 
-| Endpoint | Method | Auth | Description |
-|----------|--------|------|-------------|
-| `/api/session/active` | GET | ANY | Returns active session or null |
-| `/api/session/open` | POST | ADMIN | Create new PosSession, broadcast `session:opened` |
-| `/api/session/close` | POST | ADMIN | Begin graceful close sequence |
+1. A waiter (or guest) initiates a payment for an order.
+2. **Cash / Card** create a `PENDING` payment and put the order into
+   `PAYMENT_PENDING`; the cashier confirms it. Cash confirmation validates the
+   tendered amount and computes change.
+3. **UPI** renders a QR built from the configured UPI ID. In demo mode
+   (`DEMO_PAYMENTS_ENABLED`) guests can complete checkout through the public
+   payment-intent page; otherwise a configured Razorpay webhook verifies the
+   HMAC signature before marking the payment paid.
+4. Confirmation writes the `PAID` state and broadcasts a realtime event.
 
-#### [NEW] `/backend/src/services/session.service.ts`
+The public self-order API is token-scoped and exposes:
+`GET /api/self-order/bootstrap`, `POST /api/self-order/orders`,
+`GET /api/self-order/orders/:id/status`,
+`GET /api/self-order/orders/:id/payment-intent`,
+`POST /api/self-order/orders/:id/pay`, and
+`POST /api/self-order/orders/:id/payment-failure`.
 
-**Close sequence** (critical logic):
-1. Set `session.isActive = false` (prevents new orders)
-2. Broadcast `session:closing` with count of open orders
-3. Start monitoring: poll every 5s for orders not in `PAID`/`CANCELLED`
-4. When all orders resolved → set `session.closedAt`, calculate `totalSales`
-5. Reset all tables to empty state
-6. Broadcast `session:closed`
+## Realtime
 
-**Verification**: Open session → create orders → close session → verify orders must complete → session fully closes.
+`backend/src/services/sse.service.ts` is the in-process event bus. Clients are
+registered per branch and role, and events are filtered before delivery.
+Event families include order created/status changes, payment confirmation,
+session opened/closing/closed, and table updates. The frontend consumes them in
+`hooks/useSSE.ts` with reconnect/backoff, then updates React Query caches and
+Zustand stores.
 
----
+## Frontend routes
 
-### Phase 7 — Admin: Products + Categories CRUD
+Public: `/login`, `/set-password`, `/self-order`, `/self-order/:tableId`,
+`/self-order/track/:orderId`, `/self-order/payment/:orderId`.
 
-#### [NEW] `/backend/src/routes/products.ts`
+Admin: `/admin` (dashboard), `staff`, `products`, `floors`, `payment-config`,
+`session`, `reports`.
 
-| Endpoint | Method | Auth | Description |
-|----------|--------|------|-------------|
-| `/api/categories` | GET | ANY | List all categories |
-| `/api/categories` | POST | ADMIN | Create category |
-| `/api/categories/:id` | PATCH | ADMIN | Update category |
-| `/api/categories/:id` | DELETE | ADMIN | Delete (cascade check) |
-| `/api/products` | GET | ANY | List products (filter by category, active) |
-| `/api/products` | POST | ADMIN | Create product with variants/toppings |
-| `/api/products/:id` | GET | ANY | Single product with relations |
-| `/api/products/:id` | PATCH | ADMIN | Update product |
-| `/api/products/:id` | DELETE | ADMIN | Soft-delete (set inactive) |
+Waiter: `/waiter` (floor), `order`, `orders`.
 
-**Key details**:
-- Image upload: multipart/form-data → save to `/uploads` or Cloudinary
-- Variants stored as JSON: `[{label: "S", extraPrice: 0}, {label: "M", extraPrice: 1000}]` (paise)
-- Toppings: separate model rows, each with name + price
-- Delete category: blocked if products exist (return 409)
+Kitchen: `/kitchen` (queue).
 
-**Verification**: CRUD all entities via Postman, verify cascade relationships.
+Cashier: `/cashier` (pending), `history`.
 
----
+All route pages are lazy-loaded with a shared `Suspense` fallback; layouts are
+kept eager. This keeps the initial JavaScript payload small (the shell loads at
+roughly 300 kB; heavy PDF/chart libraries are split into route-only chunks).
 
-### Phase 8 — Admin: Floors + Tables CRUD
+## Delivery phases
 
-#### [NEW] `/backend/src/routes/floors.ts`
+### Phase 1 — Foundations, data, and security (complete)
 
-| Endpoint | Method | Auth |
-|----------|--------|------|
-| `/api/floors` | GET/POST | ADMIN |
-| `/api/floors/:id` | PATCH/DELETE | ADMIN |
-| `/api/floors/:floorId/tables` | GET/POST | ADMIN |
-| `/api/tables/:id` | PATCH/DELETE | ADMIN |
+- npm workspace, Express + Prisma backend, Vite + React frontend.
+- Full Prisma schema, migrations, seeds, branch scoping.
+- JWT auth (access/refresh/invite/SSE tickets), role and session middleware,
+  rate limiting, central `AppError` handling.
+- Server-authoritative pricing and money helpers.
 
-**Key details**:
-- Table position: `posX` and `posY` as percentages (0-100) on floor canvas
-- Table shape: ROUND, SQUARE, RECTANGLE — stored as enum
-- Delete floor: cascade deletes tables (confirm modal on frontend)
-- Delete table: blocked if active orders exist on it
+### Phase 2 — Workflows, realtime, and performance (complete)
 
-**Verification**: Create floor → add tables → reposition → verify positions persist.
+- Orders API with role-gated status machine and item-level statuses.
+- Payments (cash/card/UPI QR, demo confirmation, optional Razorpay webhook).
+- SSE event bus and per-role subscriptions.
+- React Query caching and request cancellation across role dashboards.
+- Multi-branch admin branch switcher with remount-on-change.
 
----
+### Phase 3 — UI and workflow refinement (complete)
 
-### Phase 9 — Admin: Payment Config
+- Dark warm-charcoal design system (`surface-*`, `ink-*`, caramel `brand`),
+  WCAG-AA body text, consistent focus rings.
+- Admin, waiter, kitchen, cashier, and guest screens fully built.
+- Bills (PDF), reports/export, floor editor, staff invites, payment config.
+- Responsive tablet/desktop layouts and loading/empty/error states.
 
-#### [NEW] `/backend/src/routes/payment-config.ts`
+### Phase 4 — Hardening and QA (complete)
 
-| Endpoint | Method | Auth |
-|----------|--------|------|
-| `/api/payment-config` | GET | ANY |
-| `/api/payment-config` | PATCH | ADMIN |
+- Replaced every frontend `any` with precise types or `unknown` plus the
+  `getErrorMessage` helper; fixed all hook dependency and state-in-effect
+  warnings. Frontend lint is clean.
+- Added backend ESLint (flat config) and fixed all existing errors. Root
+  `npm run lint` now covers both workspaces.
+- Added backend unit tests with the Node built-in test runner (`tsx --test`):
+  money math, order-number allocation, Zod validation, error mapping, and JWT
+  behaviour. 61 tests, all passing.
+- Code-split the frontend routes, removing the >500 kB initial-bundle warning.
+- Rewrote this document and the README to match the shipped system.
+- No CI/CD or GitHub Actions were added, per project scope.
 
-**Key details**:
-- Singleton pattern: always ID = "singleton"
-- UPI fields (`upiId`, `upiName`) required when `upiEnabled = true`
-- Validation: at least one method must be enabled
+## Verification
 
-**Verification**: Toggle methods, verify UPI fields validation.
+Run from the repository root:
 
----
-
-### Phase 10 — Orders API (Full Status Machine)
-
-#### [NEW] `/backend/src/routes/orders.ts`
-
-| Endpoint | Method | Auth | Description |
-|----------|--------|------|-------------|
-| `/api/orders` | GET | ANY | Filter: status, tableId, sessionId, waiterId |
-| `/api/orders` | POST | WAITER | Create order (sessionRequired) |
-| `/api/orders/:id` | GET | ANY | Full order with items |
-| `/api/orders/:id/status` | PATCH | role-gated | Status transition |
-| `/api/orders/:id` | DELETE | WAITER | Only if CREATED status |
-
-**Status Machine** (enforced server-side):
-```
-CREATED → SENT           (WAITER only)
-SENT → PENDING           (auto on kitchen receive)
-PENDING → COOKING        (KITCHEN only)
-COOKING → READY          (KITCHEN only)
-READY → SERVED           (WAITER only)
-SERVED → PAYMENT_PENDING (WAITER only)
-PAYMENT_PENDING → PAID   (auto/CASHIER)
-```
-
-**Key details**:
-- Order number: auto-increment `ORD-0001`, `ORD-0002`, etc. per session
-- On create: snapshot product name + price into OrderItem (immutable)
-- On status change: broadcast SSE `order:status_updated`
-- On create: broadcast SSE `order:created` to KITCHEN + CASHIER
-- Blocked if session is closing/closed
-
-**Verification**: Walk through entire status chain via API, verify role gating at each step.
-
----
-
-### Phase 11 — Payments API
-
-#### [NEW] `/backend/src/routes/payments.ts`
-
-| Endpoint | Method | Auth | Description |
-|----------|--------|------|-------------|
-| `/api/payments` | POST | WAITER | Initiate payment (method, orderId) |
-| `/api/payments/pending` | GET | CASHIER | List pending cash/card payments |
-| `/api/payments/:id/confirm` | PATCH | CASHIER | Confirm cash/card payment |
-| `/api/payments/webhook/razorpay` | POST | public | UPI auto-confirm |
-| `/api/payments/history` | GET | CASHIER/ADMIN | Payment history with filters |
-
-#### [NEW] `/backend/src/services/payment.service.ts`
-
-**Cash/Card flow**:
-1. Waiter POST → creates Payment (PENDING), order → PAYMENT_PENDING
-2. Appears in cashier queue
-3. Cashier confirms → Payment PAID, order → PAID
-4. For cash: validate `amountTendered >= amount`, calculate `change`
-
-**UPI flow**:
-1. Waiter POST with method=UPI → generate UPI string, create Payment (PENDING)
-2. QR displayed on waiter screen
-3. Customer pays → Razorpay webhook fires → verify signature → Payment PAID
-4. SSE `payment:confirmed` → waiter screen auto-updates
-
-**Verification**: Test all 3 payment methods end-to-end.
-
----
-
-### Phase 12 — Reports API
-
-#### [NEW] `/backend/src/routes/reports.ts`
-
-| Endpoint | Method | Auth |
-|----------|--------|------|
-| `/api/reports/dashboard` | GET | ADMIN | Live today's stats |
-| `/api/reports/monthly` | GET | ADMIN | `?month=&year=` aggregated data |
-| `/api/reports/export` | GET | ADMIN | `?format=pdf\|xls&month=&year=` |
-
-**Dashboard endpoint returns**:
-- Today's revenue, order count, active tables, session info
-- Last 7 days revenue (for area chart)
-- Recent orders (last 20)
-- Top products today
-
-**Monthly endpoint returns**:
-- Revenue by day (for bar chart)
-- Orders by status (for pie chart)
-- Top 10 products
-- Full orders list with pagination
-
-**Export**:
-- PDF: server-side generation with basic layout
-- XLS: CSV format with proper headers
-
-**Verification**: Seed order data → verify dashboard returns correct aggregations.
-
----
-
-### Phase 13 — Frontend: Design System Setup
-
-#### [NEW] `/frontend/src/index.css`
-All CSS custom properties:
-```css
-:root {
-  --brand-dark: #1B4332;
-  --brand-mid: #2D6A4F;
-  --brand-main: #40916C;
-  --brand-light: #74C69D;
-  --brand-pale: #D8F3DC;
-  --accent: #F4A261;
-  --danger: #E63946;
-  --danger-pale: rgba(230,57,70,0.12);
-  --success: #40916C;
-  --success-pale: rgba(64,145,108,0.12);
-  --surface-0: #FFFFFF;
-  --surface-1: #F8FAF9;
-  --surface-2: #EEF4F0;
-  --border: #DDE8E2;
-  --text-primary: #0D1F17;
-  --text-secondary: #4A6B58;
-  --text-muted: #8FA99A;
-}
+```bash
+npm run lint     # backend + frontend ESLint
+npm test         # backend node:test suite
+npm run build    # backend tsc + frontend tsc/vite production build
 ```
 
-#### [NEW] `/frontend/tailwind.config.ts`
-Extend theme with all design tokens, Google Fonts (Syne, DM Sans, JetBrains Mono).
-
-#### [NEW] `/frontend/src/components/ui/` — Core UI Components
-Each component: fully typed, animated with Framer Motion, uses design tokens.
-
-| Component | Description |
-|-----------|-------------|
-| `Button.tsx` | Primary, Danger, Ghost variants, loading spinner, disabled state |
-| `Input.tsx` | Text, email, password (show/hide), number — focus ring, error state |
-| `Badge.tsx` | Status badges with color variants (success, danger, warning, neutral) |
-| `Modal.tsx` | Backdrop blur, scale animation, close on Escape/overlay click |
-| `Card.tsx` | rounded-2xl, shadow-sm, border, hover states |
-| `Spinner.tsx` | Brand-colored spinner + pulse skeleton loader |
-| `Toast.tsx` | Slide-in from top-right, auto-dismiss 4s, success/error/info variants |
-| `Select.tsx` | Custom styled select with dropdown |
-| `Switch.tsx` | Toggle switch for boolean settings |
-| `Table.tsx` | Sortable, hoverable rows, no external borders |
-| `Pagination.tsx` | Page numbers + prev/next |
-| `ConfirmModal.tsx` | Destructive action confirmation with danger styling |
-
-#### [NEW] `/frontend/src/components/shared/`
-
-| Component | Description |
-|-----------|-------------|
-| `StatusBadge.tsx` | Order status with color mapping + icon |
-| `TableCard.tsx` | Shape-aware (round/square/rect), color by status (empty/occupied/reserved) |
-| `ProductCard.tsx` | Image, name, price, category chip, action buttons |
-| `OrderLine.tsx` | Name + modifiers, qty, price, remove button |
-| `PaymentModal.tsx` | 3-step payment flow (method → details → confirmation) |
-| `QRDisplay.tsx` | qrcode.react wrapper with amount + UPI ID display |
-
-**Verification**: Storybook-style page (`/dev/components`) showing all components in all states.
-
----
-
-### Phase 14 — Frontend: Login + Set Password Pages
-
-#### [NEW] `/frontend/src/pages/auth/Login.tsx`
-- Split layout: left brand panel (gradient + floating SVG), right login card
-- Email + password inputs with validation
-- Error shake animation + red borders
-- Loading state on submit
-- On success: redirect to role-appropriate dashboard
-
-#### [NEW] `/frontend/src/pages/auth/SetPassword.tsx`
-- Same split layout
-- Shows role badge from token decode
-- Password + Confirm Password with strength indicator
-- On success: redirect to `/login` with success toast
-
-#### [NEW] `/frontend/src/store/useAuthStore.ts`
-- Zustand store: `user`, `isAuthenticated`, `login()`, `logout()`, `refreshToken()`
-- Persist user in memory (not localStorage — security)
-- Auto-refresh via interceptor
-
-#### [NEW] `/frontend/src/hooks/useAuth.ts`
-- Hook wrapping auth store + React Query for `/api/auth/me`
-
-**Verification**: Full login → set password → login flow in browser.
-
----
-
-### Phase 15 — Frontend: Admin Layout + All Admin Pages
-
-#### [NEW] `/frontend/src/components/layout/AdminLayout.tsx`
-- 240px sidebar (brand-mid bg, white text)
-- Logo "Café POS" in Syne 800
-- Nav items with Lucide icons: Dashboard, Staff, Products, Floors & Tables, Payment Methods, Session, Reports
-- Active item: lighter bg, left border accent
-- Bottom: user avatar + name + logout
-- Top bar: page title + breadcrumb + notification bell
-- Content area with page transition animations
-
-#### [NEW] `/frontend/src/pages/admin/Dashboard.tsx`
-- 4 stat cards with animated count-up (useCountUp hook)
-- Revenue area chart (Recharts, 7 days)
-- Recent orders table + top products horizontal bar chart
-- SSE-powered live updates
-
-#### [NEW] `/frontend/src/pages/admin/Staff.tsx`
-- Staff table with role/status badges
-- Invite modal: email + role select
-- Actions: change role dropdown, resend invite, remove with confirm
-- Empty state illustration
-
-#### [NEW] `/frontend/src/pages/admin/Products.tsx`
-- Left: category panel (240px) with add category
-- Right: product grid (3 cols)
-- Product cards with image, name, price, toggle active
-- Add/Edit drawer (480px, slides from right)
-  - Image upload, name, category, price, tax, description
-  - Variants section (dynamic add/remove)
-  - Toppings section (dynamic add/remove)
-
-#### [NEW] `/frontend/src/pages/admin/Floors.tsx`
-- Floor tabs (add floor as "+" tab)
-- Canvas with grid overlay
-- Table cards positioned by posX/posY
-- Shape-aware rendering (circle, square, rectangle)
-- Drag to reposition (update position on drop)
-- Click to edit modal
-- Add table: click canvas to place
-
-#### [NEW] `/frontend/src/pages/admin/PaymentConfig.tsx`
-- 3 cards: Cash, Card, UPI with toggle switches
-- UPI expanded: UPI ID input, display name, live QR preview
-- Save button
-
-#### [NEW] `/frontend/src/pages/admin/Session.tsx`
-- Active session: green banner, stats, close button with confirm
-- No session: centered card with open button, session history table
-- Close modal with warning about in-progress orders
-
-#### [NEW] `/frontend/src/pages/admin/Reports.tsx`
-- Filter bar: month picker, session/staff/product dropdowns, export buttons
-- 4 stat cards
-- Revenue bar chart (full month)
-- Pie chart (orders by status) + horizontal bar (top products)
-- Full orders table with pagination
-
-**Verification**: Navigate all admin pages, verify data loads, CRUD operations work.
-
----
-
-### Phase 16 — Frontend: Waiter Layout + Floor View + Order Screen
-
-#### [NEW] `/frontend/src/components/layout/WaiterLayout.tsx`
-- Top bar only (no sidebar)
-- Left: logo, Center: floor tabs, Right: "My Orders" + bell + avatar
-- Session Gate overlay component
-
-#### [NEW] `/frontend/src/pages/waiter/Floor.tsx`
-- Floor tabs matching admin floors
-- Canvas with tables at posX/posY
-- Color coding: empty (success-pale), occupied (danger-pale)
-- Hover: scale(1.03) spring animation + tooltip
-- Click empty → new order, click occupied → existing order
-- Legend at bottom-right
-
-#### [NEW] `/frontend/src/pages/waiter/Order.tsx`
-3-panel layout:
-
-**Left panel** (200px):
-- Shop logo
-- Category list with icons
-- Active: brand-main bg, white text
-
-**Middle panel** (flex-1):
-- Search bar
-- Product grid (2 cols) with images
-- Customization bottom sheet (Framer Motion slide-up):
-  - Image + name, quantity stepper
-  - Size/Sugar/Ice pill selectors
-  - Toppings multi-select chips
-  - "Add to Order" button
-
-**Right panel** (320px):
-- Table number + order number header
-- Order lines with edit/remove
-- Subtotal → Tax → Total (Syne font)
-- "Send to Kitchen" button (disabled until items added)
-- "Initiate Payment" button (only when ≥ SERVED)
-- Status bar: current status pill, SSE-updated
-
-**Verification**: Create order → add items with customizations → send to kitchen → verify status updates.
-
----
-
-### Phase 17 — Frontend: Waiter My Orders + Payment Modal
-
-#### [NEW] `/frontend/src/pages/waiter/MyOrders.tsx`
-- Card list for all waiter orders this session
-- Each card: order#, table, item count
-- Status timeline stepper (9 states, current highlighted)
-- "Mark as Served" when READY
-- "Initiate Payment" when SERVED
-- Realtime SSE updates
-
-#### [NEW] `/frontend/src/components/shared/PaymentModal.tsx` (full implementation)
-**Step 1**: Choose method (Cash/Card/UPI cards, disabled per config)
-**Step 2a — Cash**: "Mark as Cash Pending" → appears in cashier queue
-**Step 2b — Card**: "Mark as Card Pending" → same
-**Step 2c — UPI**: Large QR code, amount display, "Waiting..." spinner, SSE listens for `payment:confirmed`, success animation on confirm
-
-**Verification**: Test all 3 payment flows from waiter side.
-
----
-
-### Phase 18 — Frontend: Kitchen Queue (Kanban + SSE)
-
-#### [NEW] `/frontend/src/components/layout/KitchenLayout.tsx`
-- Full screen, surface-1 bg
-- Minimal sidebar: logo, "Queue" nav, avatar, live clock
-
-#### [NEW] `/frontend/src/pages/kitchen/Queue.tsx`
-- 4-column Kanban: PENDING (yellow) | COOKING (orange) | READY (green) | SERVED (grey)
-- Each column: 280px fixed, scroll-y
-- Order card:
-  - Order# (mono) + Table badge + elapsed time (ticking)
-  - Items list with checkboxes (isDone → strikethrough)
-  - "Move to [next]" button
-  - Urgent: >15min in PENDING → pulsing red border
-- SSE: new orders slide into PENDING with spring animation
-- Browser notification on new order (if permission granted)
-- SERVED column: last 10 completed, greyed out
-
-**Verification**: Create order from waiter → appears in kitchen → move through statuses → verify waiter sees updates.
-
----
-
-### Phase 19 — Frontend: Cashier Pending + History
-
-#### [NEW] `/frontend/src/components/layout/CashierLayout.tsx`
-- Top bar: logo, "Pending" + "History" tabs, avatar
-
-#### [NEW] `/frontend/src/pages/cashier/Pending.tsx`
-Split view:
-- **Left 60%**: Pending orders list
-  - Order#, Table, Method badge, Amount, Waiter, Time waiting, "Confirm" button
-  - UPI orders shown as "Auto-confirmed" with green badge
-  - Sorted oldest first
-- **Right 40%**: Confirmation panel (on row click)
-  - Order details: items, subtotal, tax, total
-  - Cash: amount tendered input → live change calculation → confirm
-  - Card: simple confirm button
-  - Confirmation animation: receipt + checkmark
-
-#### [NEW] `/frontend/src/pages/cashier/History.tsx`
-- Table: Order#, Table, Method, Amount, Confirmed by, Time
-- Filters: method, time range
-- Summary row: today's cash/card/UPI totals
-
-**Verification**: Waiter initiates payment → cashier sees in queue → confirms → order marked PAID.
-
----
-
-### Phase 20 — Frontend: SSE Integration Across All Roles
-
-#### [NEW] `/frontend/src/hooks/useSSE.ts`
-- Establishes SSE connection to `/api/events`
-- Auto-reconnect with exponential backoff (1s, 2s, 4s, max 30s)
-- Parses events, dispatches to Zustand stores
-- Connection status indicator in UI
-
-#### [NEW] `/frontend/src/store/useSSEStore.ts`
-- Connection status: connecting, connected, disconnected
-- Event handlers registered per store
-
-#### [MODIFY] All role stores
-- `useOrderStore` — handles `order:created`, `order:status_updated`
-- `useSessionStore` — handles `session:opened`, `session:closing`, `session:closed`
-- `usePaymentStore` — handles `payment:confirmed`
-
-#### [NEW] `/frontend/src/components/layout/SessionGate.tsx`
-- Full screen overlay when no active session
-- Large clock icon + "No Active Session" message
-- SSE listens for `session:opened` → auto-removes overlay + toast
-- SSE listens for `session:closing` → shows banner + countdown
-
-**Verification**: Multi-tab testing — open waiter, kitchen, cashier tabs, verify all receive realtime updates.
-
----
-
-### Phase 21 — Session Close Graceful Flow (End-to-End)
-
-This is an integration phase — no new files, but end-to-end testing of:
-
-1. Admin clicks "Close Session"
-2. All staff see "Session closing" banner
-3. New order creation blocked (waiter sees disabled button + message)
-4. Existing orders continue through pipeline
-5. Kitchen processes remaining orders
-6. Waiters mark served
-7. Cashiers confirm payments
-8. Server detects all orders → PAID/CANCELLED
-9. `session:closed` broadcast
-10. All staff see Session Gate overlay
-11. Tables reset to empty
-
-**Verification**: Full walkthrough with multiple browser tabs simulating different roles.
-
----
-
-### Phase 22 — Polish: Animations, Empty States, Error States, Loading Skeletons
-
-#### Animations (Framer Motion)
-- Page enter: `opacity 0→1, y 16→0, 0.3s`
-- Card stagger: `staggerChildren: 0.05s`
-- Modal: `scale 0.95→1, opacity 0→1`
-- Status badges: `layout` animation
-- Table cards: spring on color transition
-- Notifications: slide in top-right, auto-dismiss 4s
-- Kanban cards: `layoutId` for column transitions
-
-#### Empty States
-- Staff page: illustration + "No staff yet" + invite CTA
-- Products: "No products" + add product CTA
-- Orders: "No orders yet" + table illustration
-- Kitchen queue: "All caught up! 🎉" centered message
-
-#### Error States
-- Network error: toast + retry button
-- Form validation: inline red messages + field highlighting
-- 403: "Access denied" page with redirect
-- 404: "Page not found" with home link
-
-#### Loading States
-- Pulse skeleton loaders for all data tables
-- Card skeletons for product grids
-- Stat card number shimmer
-- Custom brand-colored spinner
-
-**Verification**: Verify every page has proper loading, empty, and error states. Test offline/slow network.
-
----
-
-## Open Questions
-
-> [!IMPORTANT]
-> **1. PostgreSQL Setup**: Do you have PostgreSQL installed locally, or should I include a `docker-compose.yml` for the database?
-
-> [!IMPORTANT]
-> **2. SMTP Credentials**: Should I set up a console-log fallback for development (prints invite links to terminal), or do you have Gmail/SMTP credentials ready?
-
-> [!IMPORTANT]
-> **3. Razorpay Keys**: Do you have Razorpay test-mode API keys, or should UPI payments use a mock webhook for development?
-
-> [!NOTE]
-> **4. Tailwind Version**: The plan uses Tailwind CSS v3. Confirm if you'd prefer v4 (which has a different configuration approach).
-
-> [!NOTE]
-> **5. Image Storage**: Start with local `/uploads` directory, or set up Cloudinary from the beginning?
-
-> [!NOTE]
-> **6. Deployment**: Any specific deployment target in mind (Vercel, Railway, VPS)? This affects build configuration but not core development.
-
----
-
-## Verification Plan
-
-### Automated Tests
-- **Backend**: Jest + Supertest for all API routes
-  - Auth flow (login, refresh, verify, set-password)
-  - Role-based access control for every endpoint
-  - Order status machine transitions (valid + invalid)
-  - Payment flows (cash, card, UPI webhook)
-  - Session open/close lifecycle
-- **Frontend**: Vitest + React Testing Library for component tests
-- **Database**: Prisma migrate + seed runs cleanly from scratch
-
-### Integration Testing
-- Multi-tab browser testing for SSE (waiter + kitchen + cashier simultaneously)
-- Full order lifecycle: create → kitchen → serve → pay → session close
-- Session close graceful flow with in-progress orders
-
-### Manual Verification
-- Visual review of all screens against design spec
-- Responsive behavior (though POS is primarily tablet/desktop)
-- Animation smoothness at 60fps
-- Error state coverage (network off, invalid data, unauthorized access)
+Backend-only helpers:
+
+```bash
+cd backend
+npx prisma db push          # sync schema to the configured database
+npx prisma db seed          # seed users/catalogue
+npm run dev                 # API on PORT (default 4000)
+```
+
+Frontend-only:
+
+```bash
+cd frontend
+npm run dev                 # Vite on 5173, proxies /api to :4000
+npm run lint
+npm run build
+```
+
+## Configuration
+
+See `.env.example` for the full list. The important groups are:
+
+- `DATABASE_URL` / `DIRECT_URL` — pooled and direct Postgres connections.
+- `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `JWT_SSE_SECRET` and expiry values.
+- `PORT`, `FRONTEND_URL`, `NODE_ENV`.
+- `SMTP_*` — optional; invite links fall back to console logging.
+- `ADMIN_EMAILS`, `ADMIN_DEFAULT_PASSWORD` — seeded administrators.
+- `DEMO_PAYMENTS_ENABLED` — explicit demo checkout switch (off in production
+  unless set to `true`).
+- `RAZORPAY_*` — optional real webhook verification.
+- `PEXELS_API_KEY`, `UPLOAD_DIR`, `MAX_FILE_SIZE` — product images.
+
+## Demo accounts
+
+| Role | Email | Password |
+|------|-------|----------|
+| Admin | `admin@cafepos.local` | `Admin@123` |
+| Waiter | `waiter@cafepos.local` | `Staff@123` |
+| Kitchen | `kitchen@cafepos.local` | `Staff@123` |
+| Cashier | `cashier@cafepos.local` | `Staff@123` |
+
+## Non-goals and constraints
+
+- No GitHub Actions or hosted CI; verification is local scripts.
+- Payments are demo-oriented by default. Real UPI settlement requires
+  configuring Razorpay secrets and a publicly reachable webhook.
+- Money remains stored as `Float` rupees; the rounding helpers are the
+  guardrail. A future migration to integer paise would be a schema-wide change.
+- The SQLite/local-dev path is not supported; PostgreSQL is required.
