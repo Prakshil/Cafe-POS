@@ -7,10 +7,25 @@ import { withUniqueOrderNumber } from '../lib/order-number.js';
 import { priceOrderItems, totalFromItems } from '../lib/pricing.js';
 import { withSerializableRetry } from '../lib/transaction.js';
 import { demoPaymentsEnabled } from '../services/payment.service.js';
+import { rateLimit } from '../middleware/rateLimit.js';
 import { asyncHandler, badRequest, conflict, notFound, unauthorized } from '../lib/errors.js';
 import type { OrderStatus } from '../../prisma/generated/prisma/client.js';
 
 const router = Router();
+
+// Public, unauthenticated endpoints — throttle per client IP so a single
+// device cannot hammer order creation or poll the tracking endpoint.
+const bootstrapLimiter = rateLimit({ windowMs: 60_000, max: 60, keyPrefix: 'self-order:bootstrap' });
+const createLimiter = rateLimit({
+  windowMs: 60_000,
+  max: 10,
+  keyPrefix: 'self-order:create',
+  message: 'Too many orders from this device. Please wait a moment and try again.',
+});
+const statusLimiter = rateLimit({ windowMs: 60_000, max: 120, keyPrefix: 'self-order:status' });
+const intentLimiter = rateLimit({ windowMs: 60_000, max: 30, keyPrefix: 'self-order:intent' });
+const payLimiter = rateLimit({ windowMs: 60_000, max: 20, keyPrefix: 'self-order:pay' });
+const failureLimiter = rateLimit({ windowMs: 60_000, max: 10, keyPrefix: 'self-order:failure' });
 
 const ACTIVE_ORDER_STATUSES: OrderStatus[] = [
   'CREATED',
@@ -178,6 +193,7 @@ async function authorizeTrackedOrder(req: Request, orderId: string) {
 // GET /api/self-order/bootstrap
 router.get(
   '/bootstrap',
+  bootstrapLimiter,
   asyncHandler(async (req: Request, res: Response) => {
     const tableId = typeof req.query.tableId === 'string' ? req.query.tableId : undefined;
 
@@ -273,6 +289,7 @@ router.get(
 // POST /api/self-order/orders — Place a self-order from a table.
 router.post(
   '/orders',
+  createLimiter,
   asyncHandler(async (req: Request, res: Response) => {
     cleanupIdempotencyCache();
 
@@ -422,6 +439,7 @@ router.post(
 // GET /api/self-order/orders/:orderId/status
 router.get(
   '/orders/:orderId/status',
+  statusLimiter,
   asyncHandler(async (req: Request, res: Response) => {
     const orderId = param(req.params.orderId);
     if (!orderId) throw badRequest('Order id required', 'ORDER_REQUIRED');
@@ -451,6 +469,7 @@ router.get(
 // GET /api/self-order/orders/:orderId/payment-intent
 router.get(
   '/orders/:orderId/payment-intent',
+  intentLimiter,
   asyncHandler(async (req: Request, res: Response) => {
     const orderId = param(req.params.orderId);
     if (!orderId) throw badRequest('Order id required', 'ORDER_REQUIRED');
@@ -504,6 +523,7 @@ router.get(
 // POST /api/self-order/orders/:orderId/pay — Demo/sandbox online payment.
 router.post(
   '/orders/:orderId/pay',
+  payLimiter,
   asyncHandler(async (req: Request, res: Response) => {
     if (!demoPaymentsEnabled()) {
       throw conflict(
@@ -585,6 +605,7 @@ router.post(
 // POST /api/self-order/orders/:orderId/payment-failure
 router.post(
   '/orders/:orderId/payment-failure',
+  failureLimiter,
   asyncHandler(async (req: Request, res: Response) => {
     const orderId = param(req.params.orderId);
     if (!orderId) throw badRequest('Order id required', 'ORDER_REQUIRED');
