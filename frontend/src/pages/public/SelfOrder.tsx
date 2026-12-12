@@ -245,7 +245,7 @@ export default function SelfOrder() {
                 {isReady ? 'Order ready to serve' : 'Order confirmed'}
               </h1>
               <p className="mt-1 text-sm text-ink-muted">{meta.description}</p>
-              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2" aria-live="polite">
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-edge bg-surface-2 px-3 py-1 text-xs font-medium text-ink-secondary">
                   Order <span className="font-mono text-ink-primary">#{orderNumber || '—'}</span>
                 </span>
@@ -587,7 +587,7 @@ export default function SelfOrder() {
                             type="button"
                             onClick={() => updateQty(item.productId, -1)}
                             aria-label={`Remove one ${item.name}`}
-                            className="grid h-8 w-8 place-items-center rounded-md border border-edge bg-surface-2 text-ink-secondary transition-colors hover:bg-surface-3 hover:text-ink-primary"
+                            className="grid h-9 w-9 place-items-center rounded-md border border-edge bg-surface-2 text-ink-secondary transition-colors hover:bg-surface-3 hover:text-ink-primary"
                           >
                             <Minus className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
@@ -598,7 +598,7 @@ export default function SelfOrder() {
                             type="button"
                             onClick={() => updateQty(item.productId, 1)}
                             aria-label={`Add one ${item.name}`}
-                            className="grid h-8 w-8 place-items-center rounded-md border border-edge bg-surface-2 text-ink-secondary transition-colors hover:bg-surface-3 hover:text-ink-primary"
+                            className="grid h-9 w-9 place-items-center rounded-md border border-edge bg-surface-2 text-ink-secondary transition-colors hover:bg-surface-3 hover:text-ink-primary"
                           >
                             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
@@ -606,7 +606,7 @@ export default function SelfOrder() {
                             type="button"
                             onClick={() => removeItem(item.productId)}
                             aria-label={`Remove ${item.name} from order`}
-                            className="ml-0.5 grid h-8 w-8 place-items-center rounded-md text-ink-muted transition-colors hover:bg-danger-pale hover:text-danger"
+                            className="ml-0.5 grid h-9 w-9 place-items-center rounded-md text-ink-muted transition-colors hover:bg-danger-pale hover:text-danger"
                           >
                             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>

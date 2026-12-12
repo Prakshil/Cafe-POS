@@ -13,9 +13,9 @@ import { useBranchStore } from '../../store/useBranchStore';
 
 const roleAvatar: Record<string, string> = {
   ADMIN: 'bg-brand text-brand-fg',
-  WAITER: 'bg-success-strong text-white',
-  KITCHEN: 'bg-warning-strong text-white',
-  CASHIER: 'bg-info-strong text-white',
+  WAITER: 'bg-success text-[#062018]',
+  KITCHEN: 'bg-warning text-[#241A02]',
+  CASHIER: 'bg-info text-[#06202e]',
 };
 const roleText: Record<string, string> = {
   ADMIN: 'text-brand',
