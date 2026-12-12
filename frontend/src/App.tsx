@@ -54,7 +54,7 @@ function ProtectedRoute({ children, roles }: { children: React.ReactNode; roles?
 function AppRoutes() {
   const { checkAuth, isLoading, isAuthenticated, user } = useAuthStore();
 
-  useEffect(() => { checkAuth(); }, []);
+  useEffect(() => { checkAuth(); }, [checkAuth]);
 
   if (isLoading) return (
     <div className="min-h-screen flex items-center justify-center bg-surface-1">

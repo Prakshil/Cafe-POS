@@ -7,6 +7,7 @@ import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { useToastStore } from '../../store/useToastStore';
 import api from '../../lib/api';
+import { getErrorMessage } from '../../lib/errors';
 
 const requirements = [
   'At least 8 characters',
@@ -71,8 +72,8 @@ export default function SetPassword() {
       await api.post('/auth/set-password', { token, password, confirmPassword });
       addToast('success', 'Password set successfully! You can now log in.');
       navigate('/login');
-    } catch (err: any) {
-      setError(err.response?.data?.error || 'Failed to set password');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to set password'));
     } finally {
       setLoading(false);
     }

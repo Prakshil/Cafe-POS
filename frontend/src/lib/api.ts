@@ -26,9 +26,15 @@ api.interceptors.request.use((config) => {
 
 // Response interceptor — auto-refresh on 401
 let isRefreshing = false;
-let failedQueue: Array<{ resolve: Function; reject: Function }> = [];
 
-const processQueue = (error: any, token: string | null = null) => {
+interface QueueEntry {
+  resolve: (token: string | null) => void;
+  reject: (reason: unknown) => void;
+}
+
+let failedQueue: QueueEntry[] = [];
+
+const processQueue = (error: unknown, token: string | null = null) => {
   failedQueue.forEach(({ resolve, reject }) => {
     if (error) reject(error);
     else resolve(token);
@@ -60,7 +66,7 @@ api.interceptors.response.use(
 
     if (shouldTryRefresh) {
       if (isRefreshing) {
-        return new Promise((resolve, reject) => {
+        return new Promise<string | null>((resolve, reject) => {
           failedQueue.push({ resolve, reject });
         }).then((token) => {
           originalRequest.headers.Authorization = `Bearer ${token}`;

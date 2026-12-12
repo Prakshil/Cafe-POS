@@ -7,9 +7,11 @@ import { PageLoader } from '../../components/ui/Spinner';
 import { useToastStore } from '../../store/useToastStore';
 import { formatCurrency, formatDuration } from '../../lib/formatters';
 import { CheckCircle, Banknote, CreditCard, Smartphone, Clock } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import api from '../../lib/api';
+import { getErrorMessage } from '../../lib/errors';
 import { useSSE } from '../../hooks/useSSE';
-import type { Payment } from '../../types';
+import type { Order, Payment } from '../../types';
 import BillModal from '../../components/shared/BillModal';
 
 const methodStyle: Record<string, { text: string; badge: 'success' | 'info' | 'pink'; ring: string }> = {
@@ -24,11 +26,11 @@ export default function CashierPending() {
   const [amountTendered, setAmountTendered] = useState('');
   const [loading, setLoading] = useState(true);
   const [confirming, setConfirming] = useState(false);
-  const [activeBillOrder, setActiveBillOrder] = useState<any | null>(null);
+  const [activeBillOrder, setActiveBillOrder] = useState<Order | null>(null);
   const addToast = useToastStore((s) => s.addToast);
 
   const fetchPayments = async () => {
-    try { const { data } = await api.get('/payments/pending'); setPayments(data); } catch { /* keep last */ } finally { setLoading(false); }
+    try { const { data } = await api.get<Payment[]>('/payments/pending'); setPayments(data); } catch { /* keep last */ } finally { setLoading(false); }
   };
 
   useSSE({ onOrderStatusUpdated: fetchPayments, onPaymentConfirmed: fetchPayments });
@@ -37,19 +39,19 @@ export default function CashierPending() {
   const handleConfirm = async () => {
     if (!selected) return; setConfirming(true);
     try {
-      const body: any = {};
+      const body: { amountTendered?: number } = {};
       if (selected.method === 'CASH') body.amountTendered = parseFloat(amountTendered);
       await api.patch(`/payments/${selected.id}/confirm`, body);
       addToast('success', `Payment confirmed — ${selected.order?.orderNumber}`);
       setSelected(null); setAmountTendered(''); fetchPayments();
-    } catch (err: any) { addToast('error', err.response?.data?.error || 'Failed'); }
+    } catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed')); }
     finally { setConfirming(false); }
   };
 
   if (loading) return <PageLoader />;
 
   const methodIcon = (m: string) => {
-    const map: Record<string, any> = { CASH: Banknote, CARD: CreditCard, UPI: Smartphone };
+    const map: Record<string, LucideIcon> = { CASH: Banknote, CARD: CreditCard, UPI: Smartphone };
     const Icon = map[m] || CreditCard;
     return <Icon className="w-4 h-4" aria-hidden="true" />;
   };
@@ -114,7 +116,7 @@ export default function CashierPending() {
                       <div className="min-w-0">
                         <p className="text-sm font-medium font-mono text-ink-primary truncate">#{payment.order?.orderNumber}</p>
                         <p className="text-xs text-ink-muted mt-0.5">
-                          Table {(payment.order as any)?.table?.number} · Waiter: {payment.order?.waiter?.name}
+                          Table {payment.order?.table?.number} · Waiter: {payment.order?.waiter?.name}
                         </p>
                       </div>
                       <div className="text-right shrink-0">
@@ -176,7 +178,7 @@ export default function CashierPending() {
             )}
 
             <div className="flex gap-3">
-              <Button className="flex-1 border border-edge" variant="ghost" size="sm" onClick={() => setActiveBillOrder(selected.order)}>
+              <Button className="flex-1 border border-edge" variant="ghost" size="sm" onClick={() => setActiveBillOrder(selected.order ?? null)}>
                 View bill
               </Button>
               <Button

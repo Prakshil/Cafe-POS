@@ -5,6 +5,7 @@ import { PageLoader } from '../../components/ui/Spinner';
 import { useToastStore } from '../../store/useToastStore';
 import { Banknote, CreditCard, Smartphone, Save, Check } from 'lucide-react';
 import api from '../../lib/api';
+import { getErrorMessage } from '../../lib/errors';
 import type { PaymentConfig as PaymentConfigType } from '../../types';
 
 const methodConfig = [
@@ -56,8 +57,8 @@ export default function PaymentConfig() {
       const { data } = await api.patch('/payment-config', config);
       setConfig(data);
       addToast('success', 'Payment config saved');
-    } catch (err: any) {
-      addToast('error', err.response?.data?.error || 'Failed to save');
+    } catch (err: unknown) {
+      addToast('error', getErrorMessage(err, 'Failed to save'));
     } finally { setSaving(false); }
   };
 

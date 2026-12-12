@@ -6,6 +6,7 @@ import { useToastStore } from '../../store/useToastStore';
 import { formatCurrency, formatTime } from '../../lib/formatters';
 import { CheckCircle, CreditCard, Banknote, QrCode, CheckSquare, ClipboardList, MoveRight } from 'lucide-react';
 import api from '../../lib/api';
+import { getErrorMessage } from '../../lib/errors';
 import { useSSE } from '../../hooks/useSSE';
 import type { Order, OrderItem, Payment } from '../../types';
 import BillModal from '../../components/shared/BillModal';
@@ -20,7 +21,7 @@ const itemStatusClass: Record<string, string> = {
 };
 
 const orderStatusVariant = (status: string): 'success' | 'warning' | 'danger' | 'neutral' | 'info' | 'pink' => {
-  const m: Record<string, any> = {
+  const m: Record<string, 'success' | 'warning' | 'danger' | 'neutral' | 'info' | 'pink'> = {
     SERVED: 'success', PAID: 'success',
     COOKING: 'warning', PENDING: 'warning', PAYMENT_PENDING: 'pink',
     CANCELLED: 'danger', SENT: 'info',
@@ -74,7 +75,7 @@ export default function MyOrders() {
       addToast('success', `Marked ${itemIds.length} item(s) as served`);
       setSelectedItems(new Set());
       queryClient.invalidateQueries({ queryKey: ['orders'] });
-    } catch (err: any) { addToast('error', err.response?.data?.error || 'Failed'); }
+    } catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed')); }
   };
 
   const handleInitiatePayment = async (orderId: string, method: string) => {
@@ -88,7 +89,7 @@ export default function MyOrders() {
         addToast('success', `${method} payment initiated`);
       }
       queryClient.invalidateQueries({ queryKey: ['orders'] });
-    } catch (err: any) { addToast('error', err.response?.data?.error || 'Failed to process payment'); }
+    } catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed to process payment')); }
   };
 
   if (loading) return <PageLoader />;
@@ -114,13 +115,13 @@ export default function MyOrders() {
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {orders.map(order => {
             const items = order.items || [];
-            const allItemsServed = items.length > 0 && items.every((i: any) => i.itemStatus === 'SERVED');
-            const readyItems = items.filter((i: any) => i.itemStatus === 'READY');
-            const selectedReadyCount = readyItems.filter((i: any) => selectedItems.has(i.id)).length;
+            const allItemsServed = items.length > 0 && items.every((i) => i.itemStatus === 'SERVED');
+            const readyItems = items.filter((i) => i.itemStatus === 'READY');
+            const selectedReadyCount = readyItems.filter((i) => selectedItems.has(i.id)).length;
             const paymentStatus = order.payment?.status || 'UNPAID';
             const paymentMethod = order.payment?.method || null;
             const isPaid = paymentStatus === 'PAID';
-            const totalAmount = items.reduce((s: number, i: any) => s + (i.subtotal || 0) + (i.taxAmount || 0), 0);
+            const totalAmount = items.reduce((s: number, i) => s + (i.subtotal || 0) + (i.taxAmount || 0), 0);
 
             return (
               <div
@@ -151,7 +152,7 @@ export default function MyOrders() {
                 {/* Items */}
                 <div className="space-y-1.5 mb-4 bg-surface-1 p-3 rounded-lg border border-edge">
                   <h4 className="text-xs font-medium text-ink-muted mb-2">Items</h4>
-                  {items.map((item: any) => {
+                  {items.map((item) => {
                     const isReady = item.itemStatus === 'READY';
                     const isSelected = selectedItems.has(item.id);
                     const statusClass = itemStatusClass[item.itemStatus || 'PENDING'];
@@ -191,10 +192,10 @@ export default function MyOrders() {
                 <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 pt-3 border-t border-edge">
                   <div>
                     <div className="text-xs text-ink-muted">
-                      Subtotal: {formatCurrency(items.reduce((s: number, i: any) => s + (i.subtotal || 0), 0))}
+                      Subtotal: {formatCurrency(items.reduce((s: number, i) => s + (i.subtotal || 0), 0))}
                     </div>
                     <div className="text-xs text-ink-muted">
-                      Tax: {formatCurrency(items.reduce((s: number, i: any) => s + (i.taxAmount || 0), 0))}
+                      Tax: {formatCurrency(items.reduce((s: number, i) => s + (i.taxAmount || 0), 0))}
                     </div>
                     <div className="text-lg font-semibold text-brand mt-1">
                       {formatCurrency(totalAmount)}

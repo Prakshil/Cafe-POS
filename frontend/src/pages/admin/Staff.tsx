@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
@@ -8,6 +8,7 @@ import { PageLoader } from '../../components/ui/Spinner';
 import { useToastStore } from '../../store/useToastStore';
 import { UserPlus, Mail, Send, Trash2, Users as UsersIcon, RotateCcw } from 'lucide-react';
 import api from '../../lib/api';
+import { getErrorMessage } from '../../lib/errors';
 import type { User } from '../../types';
 import { useBranchStore } from '../../store/useBranchStore';
 
@@ -35,11 +36,11 @@ export default function Staff() {
   const addToast = useToastStore((s) => s.addToast);
   const selectedBranchId = useBranchStore((s) => s.selectedBranchId);
 
-  const fetchStaff = async () => {
+  const fetchStaff = useCallback(async () => {
     if (!selectedBranchId) return;
-    try { const { data } = await api.get(`/admin/staff?branchId=${selectedBranchId}`); setStaff(data); } catch { /* keep last */ } finally { setLoading(false); }
-  };
-  useEffect(() => { fetchStaff(); }, [selectedBranchId]);
+    try { const { data } = await api.get<User[]>(`/admin/staff?branchId=${selectedBranchId}`); setStaff(data); } catch { /* keep last */ } finally { setLoading(false); }
+  }, [selectedBranchId]);
+  useEffect(() => { fetchStaff(); }, [fetchStaff]);
 
   const handleInvite = async () => {
     if (!inviteEmail) return;
@@ -49,36 +50,36 @@ export default function Staff() {
       addToast('success', `Invite sent to ${inviteEmail}`);
       setShowInvite(false); setInviteEmail(''); setInviteName('');
       fetchStaff();
-    } catch (err: any) { addToast('error', err.response?.data?.error || 'Failed to invite'); }
+    } catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed to invite')); }
     finally { setInviteLoading(false); }
   };
 
   const handleDelete = async (id: string) => {
     if (!confirm('Disable this user?')) return;
     try { await api.delete(`/admin/staff/${id}`); addToast('success', 'User disabled'); fetchStaff(); }
-    catch (err: any) { addToast('error', err.response?.data?.error || 'Failed'); }
+    catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed')); }
   };
 
   const handleResend = async (id: string) => {
     try { await api.post(`/admin/staff/${id}/resend-invite`); addToast('success', 'Invite resent'); }
-    catch (err: any) { addToast('error', err.response?.data?.error || 'Failed'); }
+    catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed')); }
   };
 
   const handleRoleChange = async (id: string, newRole: string) => {
     if (!confirm(`Change role to ${newRole}?`)) return;
     try { await api.patch(`/admin/staff/${id}/role`, { role: newRole }); addToast('success', 'Role updated'); fetchStaff(); }
-    catch (err: any) { addToast('error', err.response?.data?.error || 'Failed to update role'); }
+    catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed to update role')); }
   };
 
   const handleEnable = async (id: string) => {
     try { await api.patch(`/admin/staff/${id}/enable`); addToast('success', 'User access restored'); fetchStaff(); }
-    catch (err: any) { addToast('error', err.response?.data?.error || 'Failed to re-enable'); }
+    catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed to re-enable')); }
   };
 
   const handleHardDelete = async (id: string) => {
     if (!confirm('WARNING: Permanently delete this user? This cannot be undone.')) return;
     try { await api.delete(`/admin/staff/${id}/permanent`); addToast('success', 'User permanently deleted'); fetchStaff(); }
-    catch (err: any) { addToast('error', err.response?.data?.error || 'Failed to delete'); }
+    catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed to delete')); }
   };
 
   if (loading) return <PageLoader />;

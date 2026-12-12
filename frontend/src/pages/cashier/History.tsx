@@ -4,6 +4,7 @@ import { PageLoader } from '../../components/ui/Spinner';
 import { formatCurrency, formatDateTime } from '../../lib/formatters';
 import { LayoutGrid, List, History as HistoryIcon } from 'lucide-react';
 import api from '../../lib/api';
+import type { Payment } from '../../types';
 
 const methodStyle: Record<string, { text: string; badge: 'success' | 'info' | 'pink' }> = {
   CASH: { text: 'text-success', badge: 'success' },
@@ -11,13 +12,17 @@ const methodStyle: Record<string, { text: string; badge: 'success' | 'info' | 'p
   UPI: { text: 'text-brand', badge: 'pink' },
 };
 
+interface PaymentHistoryResponse {
+  payments: Payment[];
+}
+
 export default function CashierHistory() {
-  const [data, setData] = useState<any>(null);
+  const [data, setData] = useState<PaymentHistoryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'table' | 'card'>('table');
 
   useEffect(() => {
-    api.get('/payments/history').then(({ data }) => setData(data)).finally(() => setLoading(false));
+    api.get<PaymentHistoryResponse>('/payments/history').then(({ data }) => setData(data)).finally(() => setLoading(false));
   }, []);
 
   if (loading) return <PageLoader />;
@@ -63,7 +68,7 @@ export default function CashierHistory() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-edge">
-                {payments.map((p: any) => {
+                {payments.map((p) => {
                   const style = methodStyle[p.method] || { text: 'text-ink-secondary', badge: 'neutral' as const };
                   return (
                     <tr key={p.id} className="hover:bg-surface-3/50 transition-colors">
@@ -109,7 +114,7 @@ export default function CashierHistory() {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {payments.map((p: any) => {
+          {payments.map((p) => {
             const style = methodStyle[p.method] || { text: 'text-ink-secondary', badge: 'neutral' as const };
             return (
               <div

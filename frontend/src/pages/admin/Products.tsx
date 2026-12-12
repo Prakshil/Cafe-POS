@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
@@ -9,6 +9,7 @@ import { useToastStore } from '../../store/useToastStore';
 import { Plus, Package as PackageIcon, Pencil, Trash2, Search, ChevronLeft, ChevronRight, UtensilsCrossed } from 'lucide-react';
 import { formatCurrency } from '../../lib/formatters';
 import api from '../../lib/api';
+import { getErrorMessage } from '../../lib/errors';
 import type { Category, Product } from '../../types';
 
 const emptyForm = { id: '', name: '', price: '', description: '', categoryId: '', taxPercent: '5' };
@@ -43,22 +44,22 @@ export default function Products() {
     return () => clearTimeout(handler);
   }, [search]);
 
-  const fetchCategories = async () => {
-    try { const cRes = await api.get('/categories'); setCategories(cRes.data); } catch (err) { console.error(err); }
-  };
+  const fetchCategories = useCallback(async () => {
+    try { const cRes = await api.get<Category[]>('/categories'); setCategories(cRes.data); } catch (err) { console.error(err); }
+  }, []);
 
-  const fetchProducts = async () => {
+  const fetchProducts = useCallback(async () => {
     try {
       setIsFetching(true);
-      const pRes = await api.get('/products', { params: { page, limit: 15, categoryId: selectedCat || undefined, search: searchDebounce } });
+      const pRes = await api.get<{ data: Product[]; pagination?: { totalPages?: number } }>('/products', { params: { page, limit: 15, categoryId: selectedCat || undefined, search: searchDebounce } });
       setProducts(pRes.data.data);
-      setTotalPages(pRes.data.pagination.totalPages || 1);
+      setTotalPages(pRes.data.pagination?.totalPages || 1);
     } catch (err) { console.error(err); } finally { setIsFetching(false); setLoading(false); }
-  };
+  }, [page, selectedCat, searchDebounce]);
 
-  const fetchData = async () => { await fetchCategories(); await fetchProducts(); };
-  useEffect(() => { fetchCategories(); }, []);
-  useEffect(() => { fetchProducts(); }, [page, selectedCat, searchDebounce]);
+  const fetchData = useCallback(async () => { await fetchCategories(); await fetchProducts(); }, [fetchCategories, fetchProducts]);
+  useEffect(() => { fetchCategories(); }, [fetchCategories]);
+  useEffect(() => { fetchProducts(); }, [fetchProducts]);
 
   const handleCategoryClick = (catId: string | null) => { setSelectedCat(catId); setPage(1); };
 
@@ -68,7 +69,7 @@ export default function Products() {
       await api.post('/categories', { name: catName, icon: catIcon });
       addToast('success', 'Category created');
       setShowAddCategory(false); setCatName(''); setCatIcon(''); fetchData();
-    } catch (err: any) { addToast('error', err.response?.data?.error || 'Failed'); } finally { setFormLoading(false); }
+    } catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed')); } finally { setFormLoading(false); }
   };
 
   const handleSaveProduct = async () => {
@@ -83,7 +84,7 @@ export default function Products() {
       if (productForm.id) { await api.patch(`/products/${productForm.id}`, payload); addToast('success', 'Product updated'); }
       else { await api.post('/products', payload); addToast('success', 'Product created'); }
       setShowAddProduct(false); setProductForm(emptyForm); fetchData();
-    } catch (err: any) { addToast('error', err.response?.data?.error || 'Failed'); } finally { setFormLoading(false); }
+    } catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed')); } finally { setFormLoading(false); }
   };
 
   const openEditProduct = (p: Product) => {
@@ -97,7 +98,7 @@ export default function Products() {
   const handleDeleteProduct = async () => {
     if (!deleteProductId) return;
     try { await api.delete(`/products/${deleteProductId}`); addToast('success', 'Product removed'); fetchData(); }
-    catch (err: any) { addToast('error', err.response?.data?.error || 'Failed'); }
+    catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed')); }
     finally { setDeleteProductId(null); }
   };
 
@@ -106,7 +107,7 @@ export default function Products() {
     try {
       await api.delete(`/categories/${deleteCategoryId}`);
       addToast('success', 'Category deleted'); setSelectedCat(null); fetchData();
-    } catch (err: any) { addToast('error', err.response?.data?.error || 'Failed'); }
+    } catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed')); }
     finally { setDeleteCategoryId(null); }
   };
 

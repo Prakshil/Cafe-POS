@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { X, Loader2, ArrowRight } from 'lucide-react';
 import { Button } from '../ui/Button';
 import api from '../../lib/api';
+import { getErrorMessage } from '../../lib/errors';
 import type { Floor, Order } from '../../types';
 import { useToastStore } from '../../store/useToastStore';
 
@@ -92,14 +93,14 @@ export default function TransferOrderModal({
 
       return { previousOrders, previousFloors };
     },
-    onError: (err: any, _newTableId, context) => {
+    onError: (err: unknown, _newTableId, context) => {
       if (context?.previousOrders) {
         queryClient.setQueryData(['orders'], context.previousOrders);
       }
       if (context?.previousFloors) {
         queryClient.setQueryData(['floors'], context.previousFloors);
       }
-      addToast('error', err.response?.data?.error || 'Transfer failed');
+      addToast('error', getErrorMessage(err, 'Transfer failed'));
     },
     onSuccess: () => {
       addToast('success', 'Order transferred successfully');

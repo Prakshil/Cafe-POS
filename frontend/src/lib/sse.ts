@@ -4,7 +4,20 @@ import { queryClient } from './queryClient';
 // Same-origin by default (Vite dev proxy routes /api → backend).
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
 
-export type SSEHandler = (data: any) => void;
+/**
+ * Shape of the JSON payloads the backend pushes over SSE. Handlers only rely on
+ * a handful of well-known fields, so the rest is left open for future events.
+ */
+export interface SSEPayload {
+  message?: string;
+  orderNumber?: string;
+  source?: string;
+  orderId?: string;
+  status?: string;
+  [key: string]: unknown;
+}
+
+export type SSEHandler = (data: SSEPayload) => void;
 
 export interface SSEOptions {
   onOrderCreated?: SSEHandler;
@@ -147,12 +160,14 @@ class RealtimeClient {
 
     for (const [eventName, handlerKey] of Object.entries(EVENT_HANDLERS)) {
       es.addEventListener(eventName, (event: MessageEvent) => {
-        let data: unknown;
+        let parsed: unknown;
         try {
-          data = JSON.parse(event.data);
+          parsed = JSON.parse(event.data);
         } catch {
           return;
         }
+        const data: SSEPayload =
+          parsed !== null && typeof parsed === 'object' ? (parsed as SSEPayload) : {};
         this.dispatch(handlerKey, data);
       });
     }
@@ -230,7 +245,7 @@ class RealtimeClient {
     return queryClient.invalidateQueries();
   }
 
-  private dispatch(handlerKey: keyof SSEOptions, data: unknown): void {
+  private dispatch(handlerKey: keyof SSEOptions, data: SSEPayload): void {
     for (const getOptions of this.listeners.values()) {
       const handler = getOptions()[handlerKey] as SSEHandler | undefined;
       if (typeof handler !== 'function') continue;

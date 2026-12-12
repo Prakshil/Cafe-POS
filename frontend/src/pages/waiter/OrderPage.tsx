@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Button } from '../../components/ui/Button';
@@ -7,15 +7,21 @@ import { useToastStore } from '../../store/useToastStore';
 import { Search, Plus, Minus, Send, ShoppingCart, X, UtensilsCrossed } from 'lucide-react';
 import { formatCurrency } from '../../lib/formatters';
 import api from '../../lib/api';
-import type { Category, Product } from '../../types';
+import { getErrorMessage } from '../../lib/errors';
+import type { Category, OrderItemTopping, OrderItemVariant, Product } from '../../types';
 
 interface CartItem {
   productId: string;
   name: string;
   unitPrice: number;
   quantity: number;
-  variants: any[];
-  toppings: any[];
+  variants: OrderItemVariant[];
+  toppings: OrderItemTopping[];
+}
+
+interface ProductListResponse {
+  data: Product[];
+  pagination?: { totalPages?: number };
 }
 
 export default function OrderPage() {
@@ -38,31 +44,39 @@ export default function OrderPage() {
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [imgErrors, setImgErrors] = useState<Set<string>>(new Set());
   const addToast = useToastStore((s) => s.addToast);
+  // Tracks whether the first product page has loaded, so the initial load shows
+  // the full-page loader instead of the inline "refreshing" overlay.
+  const hasLoadedRef = useRef(false);
 
   useEffect(() => {
     const handler = setTimeout(() => { setSearchDebounce(search); setPage(1); }, 300);
     return () => clearTimeout(handler);
   }, [search]);
 
-  const fetchCategories = async () => {
-    try { const cRes = await api.get('/categories'); setCategories(cRes.data); } catch { /* non-blocking */ }
-  };
+  const fetchCategories = useCallback(async () => {
+    try { const cRes = await api.get<Category[]>('/categories'); setCategories(cRes.data); } catch { /* non-blocking */ }
+  }, []);
 
-  const fetchProducts = async () => {
+  const fetchProducts = useCallback(async () => {
     try {
-      if (page === 1 && !loading) setIsFetching(true);
-      else setIsFetchingMore(true);
-      const pRes = await api.get('/products', {
+      if (hasLoadedRef.current) {
+        if (page === 1) setIsFetching(true);
+        else setIsFetchingMore(true);
+      }
+      const pRes = await api.get<ProductListResponse>('/products', {
         params: { active: true, withFallbackImages: true, page, limit: 20, categoryId: selectedCat || undefined, search: searchDebounce || undefined },
       });
       if (page === 1) setProducts(pRes.data.data);
       else setProducts((prev) => [...prev, ...pRes.data.data]);
       setTotalPages(pRes.data.pagination?.totalPages || 1);
-    } catch { /* handled by empty state */ } finally { setLoading(false); setIsFetching(false); setIsFetchingMore(false); }
-  };
+    } catch { /* handled by empty state */ } finally {
+      hasLoadedRef.current = true;
+      setLoading(false); setIsFetching(false); setIsFetchingMore(false);
+    }
+  }, [page, selectedCat, searchDebounce]);
 
-  useEffect(() => { fetchCategories(); }, []);
-  useEffect(() => { fetchProducts(); }, [page, selectedCat, searchDebounce]);
+  useEffect(() => { fetchCategories(); }, [fetchCategories]);
+  useEffect(() => { fetchProducts(); }, [fetchProducts]);
 
   const handleCategoryClick = (catId: string | null) => { setSelectedCat(catId); setPage(1); };
 
@@ -89,8 +103,8 @@ export default function OrderPage() {
       addToast('success', `Order ${data.orderNumber} sent to kitchen!`);
       setCart([]);
       setMobileCartOpen(false);
-    } catch (err: any) {
-      addToast('error', err.response?.data?.error || 'Failed to create order');
+    } catch (err: unknown) {
+      addToast('error', getErrorMessage(err, 'Failed to create order'));
     } finally { setSending(false); }
   };
 

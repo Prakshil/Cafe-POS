@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
@@ -7,6 +7,7 @@ import { PageLoader } from '../../components/ui/Spinner';
 import { PublicHeader } from '../../components/layout/PublicHeader';
 import { formatCurrency } from '../../lib/formatters';
 import api from '../../lib/api';
+import { getErrorMessage } from '../../lib/errors';
 import {
   CheckCircle2,
   CreditCard,
@@ -49,7 +50,7 @@ export default function DummyPayment() {
   const [payerName, setPayerName] = useState('');
   const [upiId, setUpiId] = useState('');
 
-  const loadIntent = async () => {
+  const loadIntent = useCallback(async () => {
     if (!orderId || !token) {
       setError('Missing payment token');
       setLoading(false);
@@ -62,16 +63,16 @@ export default function DummyPayment() {
       });
       setIntent(data);
       setError('');
-    } catch (e: any) {
-      setError(e.response?.data?.error || 'Unable to load payment details');
+    } catch (e: unknown) {
+      setError(getErrorMessage(e, 'Unable to load payment details'));
     } finally {
       setLoading(false);
     }
-  };
+  }, [orderId, token]);
 
   useEffect(() => {
     loadIntent();
-  }, [orderId, token]);
+  }, [loadIntent]);
 
   const canPay = useMemo(() => !!intent && !intent.isPaid && !processing, [intent, processing]);
 
@@ -91,8 +92,8 @@ export default function DummyPayment() {
       });
 
       await loadIntent();
-    } catch (e: any) {
-      setError(e.response?.data?.error || 'Payment failed');
+    } catch (e: unknown) {
+      setError(getErrorMessage(e, 'Payment failed'));
     } finally {
       setProcessing(false);
     }

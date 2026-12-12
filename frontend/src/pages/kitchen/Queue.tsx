@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
@@ -6,6 +6,7 @@ import { useToastStore } from '../../store/useToastStore';
 import { formatDuration } from '../../lib/formatters';
 import { ChevronRight, Clock, CheckSquare, Flame, ChefHat, CheckCircle } from 'lucide-react';
 import api from '../../lib/api';
+import { getErrorMessage } from '../../lib/errors';
 import { useSSE } from '../../hooks/useSSE';
 import type { Order, OrderItem } from '../../types';
 
@@ -21,16 +22,33 @@ export default function KitchenQueue() {
   const [, setTick] = useState(0);
   const addToast = useToastStore((s) => s.addToast);
 
-  const fetchOrders = async () => {
+  const fetchOrders = useCallback(async (): Promise<Order[] | null> => {
     try {
       // Only the states the kitchen renders — avoids streaming paid/cancelled history.
-      const { data } = await api.get('/orders?status=PENDING,COOKING,READY,CREATED,SENT');
-      setOrders(data);
-    } catch { /* keep last known queue */ }
-  };
+      const { data } = await api.get<Order[]>('/orders?status=PENDING,COOKING,READY,CREATED,SENT');
+      return data;
+    } catch {
+      return null; // keep last known queue
+    }
+  }, []);
 
-  useSSE({ onOrderCreated: fetchOrders, onOrderStatusUpdated: fetchOrders, onOrderItemUpdated: fetchOrders });
-  useEffect(() => { fetchOrders(); }, []);
+  const refreshOrders = useCallback(async () => {
+    const data = await fetchOrders();
+    if (data) setOrders(data);
+  }, [fetchOrders]);
+
+  useSSE({ onOrderCreated: refreshOrders, onOrderStatusUpdated: refreshOrders, onOrderItemUpdated: refreshOrders });
+
+  useEffect(() => {
+    let active = true;
+    fetchOrders().then((data) => {
+      if (active && data) setOrders(data);
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchOrders]);
+
   useEffect(() => { const i = setInterval(() => setTick(t => t + 1), 1000); return () => clearInterval(i); }, []);
 
   const activeKitchenOrders = orders.filter(
@@ -54,9 +72,9 @@ export default function KitchenQueue() {
       await api.patch(`/orders/${orderId}/items/status`, { itemIds, status: nextStatus });
       addToast('success', `Moved ${itemIds.length} item${itemIds.length === 1 ? '' : 's'} to ${nextStatus.toLowerCase()}`);
       setSelectedItems(new Set());
-      fetchOrders();
-    } catch (err: any) {
-      addToast('error', err.response?.data?.error || 'Failed to update items');
+      void refreshOrders();
+    } catch (err: unknown) {
+      addToast('error', getErrorMessage(err, 'Failed to update items'));
     }
   };
 

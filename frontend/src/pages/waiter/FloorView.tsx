@@ -4,7 +4,7 @@ import { motion } from 'framer-motion';
 import { PageLoader } from '../../components/ui/Spinner';
 import { useSSE } from '../../hooks/useSSE';
 import api from '../../lib/api';
-import type { Floor } from '../../types';
+import type { Floor, Table } from '../../types';
 import TransferOrderModal from '../../components/shared/TransferOrderModal';
 import { MoveRight, LayoutGrid } from 'lucide-react';
 
@@ -16,7 +16,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 export default function FloorView() {
   const queryClient = useQueryClient();
   const [activeFloor, setActiveFloor] = useState(0);
-  const [transferTable, setTransferTable] = useState<any | null>(null);
+  const [transferTable, setTransferTable] = useState<Table | null>(null);
   const navigate = useNavigate();
 
   const { data: floors = [], isLoading: loading } = useQuery({
@@ -139,7 +139,7 @@ export default function FloorView() {
         <TransferOrderModal
           isOpen={!!transferTable}
           onClose={() => setTransferTable(null)}
-          orderId={transferTable.activeOrderId}
+          orderId={transferTable.activeOrderId ?? ''}
           currentTableId={transferTable.id}
           currentTableNumber={transferTable.number}
           onSuccess={() => queryClient.invalidateQueries({ queryKey: ['floors'] })}

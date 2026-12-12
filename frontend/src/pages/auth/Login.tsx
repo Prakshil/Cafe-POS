@@ -7,6 +7,7 @@ import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useToastStore } from '../../store/useToastStore';
+import { getErrorMessage } from '../../lib/errors';
 
 const highlights = [
   'Live floor and kitchen sync',
@@ -38,8 +39,8 @@ export default function Login() {
         CASHIER: '/cashier',
       };
       navigate(roleRoutes[user?.role || 'WAITER'] || '/');
-    } catch (err: any) {
-      setError(err.response?.data?.error || 'Login failed. Please try again.');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Login failed. Please try again.'));
     } finally {
       setLoading(false);
     }

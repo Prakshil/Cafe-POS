@@ -64,7 +64,8 @@ export default function BillModal({ order, onClose, onPrint }: BillModalProps) {
       columnStyles: { 0: { cellWidth: 10 }, 2: { cellWidth: 20, halign: 'right' } }
     });
 
-    const finalY = (doc as any).lastAutoTable.finalY + 5;
+    const lastAutoTable = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable;
+    const finalY = (lastAutoTable?.finalY ?? 35) + 5;
 
     doc.text('Subtotal:', 14, finalY);
     doc.text(formatReceiptCurrency(subtotal), 66, finalY, { align: 'right' });
@@ -145,10 +146,10 @@ export default function BillModal({ order, onClose, onPrint }: BillModalProps) {
                       <td className="py-1">{item.quantity}</td>
                       <td className="py-1 pr-2">
                         <div>{item.name}</div>
-                        {Array.isArray(item.variants) && item.variants.map((v: any, i: number) => (
+                        {Array.isArray(item.variants) && item.variants.map((v, i) => (
                           <div key={i} className="text-xs text-gray-600">+ {v.label}</div>
                         ))}
-                        {Array.isArray(item.toppings) && item.toppings.map((t: any, i: number) => (
+                        {Array.isArray(item.toppings) && item.toppings.map((t, i) => (
                           <div key={i} className="text-xs text-gray-600">+ {t.name}</div>
                         ))}
                       </td>

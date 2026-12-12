@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useCallback, useEffect, useState, useMemo } from 'react';
 import { Button } from '../../components/ui/Button';
 import { PageLoader } from '../../components/ui/Spinner';
 import { Badge } from '../../components/ui/Badge';
@@ -12,13 +12,26 @@ import { useBranchStore } from '../../store/useBranchStore';
 import { formatCurrency } from '../../lib/formatters';
 import { chart, axisTick, tooltipStyle } from '../../lib/chartTheme';
 
+interface ReportOrder {
+  id: string;
+  createdAt: string;
+  status: string;
+  table?: { number: number } | null;
+  payment?: { amount: number; method: string } | null;
+}
+
+interface ReportTopProduct {
+  name: string;
+  _sum: { quantity: number; subtotal: number };
+}
+
 interface ReportData {
   month: number;
   year: number;
   totalRevenue: number;
   totalOrders: number;
-  orders: any[];
-  topProducts: any[];
+  orders: ReportOrder[];
+  topProducts: ReportTopProduct[];
 }
 
 const statusVariant = (status: string): 'success' | 'danger' | 'warning' | 'neutral' => {
@@ -42,24 +55,24 @@ export default function Reports() {
     if (globalBranchId && reportBranchId === 'ALL' && availableBranches.length > 0) {
       setReportBranchId(globalBranchId);
     }
-  }, [globalBranchId, availableBranches]);
+  }, [globalBranchId, availableBranches, reportBranchId]);
 
   const addToast = useToastStore((s) => s.addToast);
 
-  const fetchReport = async () => {
+  const fetchReport = useCallback(async () => {
     setLoading(true);
     try {
       const branchQuery = reportBranchId !== 'ALL' ? `&branchId=${reportBranchId}` : '';
-      const res = await api.get(`/reports/monthly?month=${selectedMonth}&year=${selectedYear}${branchQuery}`);
+      const res = await api.get<ReportData>(`/reports/monthly?month=${selectedMonth}&year=${selectedYear}${branchQuery}`);
       setData(res.data);
     } catch {
       addToast('error', 'Failed to load report data');
     } finally {
       setLoading(false);
     }
-  };
+  }, [reportBranchId, selectedMonth, selectedYear, addToast]);
 
-  useEffect(() => { fetchReport(); }, [selectedMonth, selectedYear, reportBranchId]);
+  useEffect(() => { fetchReport(); }, [fetchReport]);
 
   const dailyRevenueData = useMemo(() => {
     if (!data) return [];

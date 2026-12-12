@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { Input } from '../../components/ui/Input';
@@ -7,6 +7,7 @@ import { ConfirmModal } from '../../components/ui/ConfirmModal';
 import { useToastStore } from '../../store/useToastStore';
 import { Plus, Trash2, Map as MapIcon, MousePointerClick } from 'lucide-react';
 import api from '../../lib/api';
+import { getErrorMessage } from '../../lib/errors';
 import type { Floor } from '../../types';
 import { useBranchStore } from '../../store/useBranchStore';
 
@@ -39,19 +40,19 @@ export default function Floors() {
   const selectedBranchId = useBranchStore((s) => s.selectedBranchId);
   const addToast = useToastStore((s) => s.addToast);
 
-  const fetchFloors = async () => {
+  const fetchFloors = useCallback(async () => {
     if (!selectedBranchId) return;
     try {
-      const { data } = await api.get(`/floors?branchId=${selectedBranchId}`);
+      const { data } = await api.get<Floor[]>(`/floors?branchId=${selectedBranchId}`);
       setFloors(data);
     } catch {
       addToast('error', 'Failed to load floors');
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedBranchId, addToast]);
 
-  useEffect(() => { fetchFloors(); }, [selectedBranchId]);
+  useEffect(() => { fetchFloors(); }, [fetchFloors]);
 
   const handleAddFloor = async () => {
     if (!floorName || !selectedBranchId) return;
@@ -59,7 +60,7 @@ export default function Floors() {
       await api.post('/floors', { name: floorName, branchId: selectedBranchId });
       addToast('success', 'Floor created');
       setShowAddFloor(false); setFloorName(''); fetchFloors();
-    } catch (err: any) { addToast('error', err.response?.data?.error || 'Failed'); }
+    } catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed')); }
   };
 
   const handleAddTable = async () => {
@@ -72,7 +73,7 @@ export default function Floors() {
       });
       addToast('success', 'Table added');
       setShowAddTable(false); setTableForm({ number: '', seats: '4', shape: 'SQUARE' }); fetchFloors();
-    } catch (err: any) { addToast('error', err.response?.data?.error || 'Failed'); }
+    } catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed')); }
   };
 
   const handleDeleteTable = async () => {
@@ -81,8 +82,8 @@ export default function Floors() {
       await api.delete(`/floors/tables/${deleteConfirmId}`);
       addToast('success', 'Table deleted');
       setDeleteConfirmId(null); fetchFloors();
-    } catch (err: any) {
-      addToast('error', err.response?.data?.error || 'Delete failed: orders might be active');
+    } catch (err: unknown) {
+      addToast('error', getErrorMessage(err, 'Delete failed: orders might be active'));
       setDeleteConfirmId(null);
     }
   };
@@ -106,7 +107,7 @@ export default function Floors() {
     setFloors(prev => {
       const newFloors = [...prev];
       const floor = newFloors[activeFloor];
-      const tableIndex = floor.tables.findIndex((t: any) => t.id === draggingIdRef.current);
+      const tableIndex = floor.tables.findIndex((t) => t.id === draggingIdRef.current);
       if (tableIndex > -1) floor.tables[tableIndex] = { ...floor.tables[tableIndex], posX: x, posY: y };
       return newFloors;
     });
@@ -118,7 +119,7 @@ export default function Floors() {
     const tableId = draggingIdRef.current;
     draggingIdRef.current = null;
     const floor = floors[activeFloor];
-    const table = floor.tables.find((t: any) => t.id === tableId);
+    const table = floor.tables.find((t) => t.id === tableId);
     if (table) {
       try { await api.patch(`/floors/tables/${table.id}`, { posX: table.posX, posY: table.posY }); addToast('success', 'Position saved'); }
       catch { addToast('error', 'Failed to save position'); }
@@ -206,7 +207,7 @@ export default function Floors() {
             role="application"
             aria-label={`${currentFloor.name} layout editor`}
           >
-            {currentFloor.tables.map((table: any) => (
+            {currentFloor.tables.map((table) => (
               <div
                 key={table.id}
                 onPointerDown={(e) => { wasDraggingRef.current = false; handlePointerDown(e, table.id); }}

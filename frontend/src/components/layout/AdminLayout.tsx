@@ -7,7 +7,9 @@ import {
 import { useEffect, useState, useRef } from 'react';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useBranchStore } from '../../store/useBranchStore';
+import type { Branch } from '../../types';
 import api from '../../lib/api';
+import { getErrorMessage } from '../../lib/errors';
 import { useSSE } from '../../hooks/useSSE';
 import { useToastStore } from '../../store/useToastStore';
 import { Modal } from '../ui/Modal';
@@ -34,18 +36,20 @@ export default function AdminLayout() {
   const [activeSession, setActiveSession] = useState(false);
   const [isBranchDropdownOpen, setIsBranchDropdownOpen] = useState(false);
   const [showAddBranch, setShowAddBranch] = useState(false);
-  const [editingBranch, setEditingBranch] = useState<any>(null);
+  const [editingBranch, setEditingBranch] = useState<Branch | null>(null);
   const [newBranchName, setNewBranchName] = useState('');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    let active = true;
     const fetchBranches = async () => {
       try {
-        const { data } = await api.get('/branches');
+        const { data } = await api.get<Branch[]>('/branches');
+        if (!active) return;
         setAvailableBranches(data);
-        if (!selectedBranchId && data.length > 0) {
+        if (!useBranchStore.getState().selectedBranchId && data.length > 0) {
           setSelectedBranchId(data[0].id);
         }
       } catch (err) {
@@ -53,7 +57,10 @@ export default function AdminLayout() {
       }
     };
     fetchBranches();
-  }, [setAvailableBranches]);
+    return () => {
+      active = false;
+    };
+  }, [setAvailableBranches, setSelectedBranchId]);
 
   useSSE({
     onPaymentConfirmed: (payload) => {
@@ -148,9 +155,8 @@ export default function AdminLayout() {
       }
 
       addToast('success', `Deleted branch: ${branchName}`);
-    } catch (err: any) {
-      const message = err?.response?.data?.error || 'Failed to delete branch';
-      addToast('error', message);
+    } catch (err) {
+      addToast('error', getErrorMessage(err, 'Failed to delete branch'));
     }
   };
 

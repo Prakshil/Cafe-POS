@@ -6,6 +6,7 @@ import { Badge } from '../../components/ui/Badge';
 import { PageLoader } from '../../components/ui/Spinner';
 import { PublicHeader } from '../../components/layout/PublicHeader';
 import api from '../../lib/api';
+import { getErrorMessage } from '../../lib/errors';
 import { formatCurrency } from '../../lib/formatters';
 import {
   UtensilsCrossed,
@@ -106,8 +107,8 @@ export default function SelfOrder() {
         if (data.requestedTable && !data.requestedTable.occupied) {
           setTableId(data.requestedTable.id);
         }
-      } catch (e: any) {
-        setError(e.response?.data?.error || 'Unable to load self-order page');
+      } catch (e: unknown) {
+        setError(getErrorMessage(e, 'Unable to load self-order page'));
       } finally {
         setLoading(false);
       }
@@ -203,8 +204,8 @@ export default function SelfOrder() {
         setTracking(true);
         navigate(`/self-order/track/${data.orderId}?token=${encodeURIComponent(data.trackingToken)}`);
       }
-    } catch (e: any) {
-      setError(e.response?.data?.error || 'Failed to place order');
+    } catch (e: unknown) {
+      setError(getErrorMessage(e, 'Failed to place order'));
     } finally {
       setSubmitting(false);
     }

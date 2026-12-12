@@ -47,7 +47,9 @@ export const useAuthStore = create<AuthState>((set) => ({
   logout: async () => {
     try {
       await api.post('/auth/logout');
-    } catch {}
+    } catch {
+      // Logout is best-effort: clear local state even if the network call fails.
+    }
     sessionStorage.removeItem('accessToken');
     useBranchStore.getState().clearBranchStore();
     set({ user: null, isAuthenticated: false });

@@ -44,6 +44,8 @@ export interface Table {
   floorId: string;
   /** From GET /floors: true when the table has an open order (not PAID/CANCELLED) */
   isOccupied?: boolean;
+  /** From GET /floors: id of the table's open order, or null when free */
+  activeOrderId?: string | null;
 }
 
 export interface Category {
@@ -103,13 +105,23 @@ export type OrderStatus =
   | 'CREATED' | 'SENT' | 'PENDING' | 'COOKING'
   | 'READY' | 'SERVED' | 'PAYMENT_PENDING' | 'PAID' | 'CANCELLED';
 
+export interface OrderItemVariant {
+  label: string;
+  extraPrice?: number;
+}
+
+export interface OrderItemTopping {
+  name: string;
+  price?: number;
+}
+
 export interface OrderItem {
   id: string;
   name: string;
   unitPrice: number;
   quantity: number;
-  variants: any;
-  toppings: any;
+  variants: OrderItemVariant[] | null;
+  toppings: OrderItemTopping[] | null;
   subtotal: number;
   taxPercent: number;
   taxAmount: number;

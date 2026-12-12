@@ -34,11 +34,17 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (!selectedBranchId) return;
-    setLoading(true);
+    let active = true;
     api.get(`/reports/dashboard?branchId=${selectedBranchId}`).then(({ data }) => {
+      if (!active) return;
       setData(data);
       setLoading(false);
-    }).catch(() => setLoading(false));
+    }).catch(() => {
+      if (active) setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
   }, [selectedBranchId]);
 
   if (!selectedBranchId) return null;

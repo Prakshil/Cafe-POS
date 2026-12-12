@@ -14,9 +14,13 @@ export type { SSEOptions };
 export function useSSE(options: SSEOptions) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
 
-  // Keep the latest callbacks without re-subscribing on every render.
+  // Keep the latest callbacks in a ref, updated after render (never during it)
+  // so event handlers always see current options without re-subscribing.
   const optionsRef = useRef(options);
-  optionsRef.current = options;
+
+  useEffect(() => {
+    optionsRef.current = options;
+  }, [options]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
