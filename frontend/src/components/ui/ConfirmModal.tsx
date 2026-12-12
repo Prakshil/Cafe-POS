@@ -1,5 +1,5 @@
 import { motion, AnimatePresence } from 'framer-motion';
-import { AlertTriangle, Zap } from 'lucide-react';
+import { AlertTriangle, Info } from 'lucide-react';
 import { Button } from './Button';
 
 interface ConfirmModalProps {
@@ -20,41 +20,41 @@ export function ConfirmModal({ isOpen, onClose, onConfirm, title, message, confi
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <motion.div
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            className="absolute inset-0 bg-black/70" onClick={onClose}
+            className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose}
           />
           <motion.div
-            initial={{ opacity: 0, scale: 0.92, y: 16 }}
+            initial={{ opacity: 0, scale: 0.97, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.92, y: 16 }}
-            transition={{ type: 'spring', damping: 28, stiffness: 380 }}
-            className="relative bg-surface-1 border border-edge rounded w-full max-w-md p-6"
-            style={{
-              boxShadow: danger ? '6px 6px 0px #FF3B5C' : '6px 6px 0px #FFE600',
-              borderTop: danger ? '2px solid #FF3B5C' : '2px solid #FFE600',
-            }}
+            exit={{ opacity: 0, scale: 0.97, y: 12 }}
+            transition={{ type: 'spring', damping: 30, stiffness: 380 }}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="confirm-title"
+            aria-describedby="confirm-message"
+            className="relative bg-surface-1 border border-edge rounded-2xl w-full max-w-md p-6 shadow-modal"
           >
             <div className="flex items-start gap-4">
-              <div className={`w-10 h-10 rounded border flex items-center justify-center shrink-0 ${
-                danger ? 'bg-[rgba(255,59,92,0.12)] border-[rgba(255,59,92,0.25)]' : 'bg-[rgba(255,230,0,0.12)] border-[rgba(255,230,0,0.25)]'
+              <div className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${
+                danger ? 'bg-danger-pale border-danger/30' : 'bg-brand-pale border-brand/30'
               }`}>
                 {danger
-                  ? <AlertTriangle className="w-5 h-5 text-danger" />
-                  : <Zap className="w-5 h-5 text-neon-yellow" />
+                  ? <AlertTriangle className="w-5 h-5 text-danger" aria-hidden="true" />
+                  : <Info className="w-5 h-5 text-brand" aria-hidden="true" />
                 }
               </div>
-              <div>
-                <h3 className="text-sm font-black tracking-[0.06em] uppercase text-ink-primary mb-1.5">
+              <div className="pt-0.5">
+                <h3 id="confirm-title" className="text-base font-semibold text-ink-primary">
                   {title}
                 </h3>
-                <p className="text-xs text-ink-secondary leading-relaxed">{message}</p>
+                <p id="confirm-message" className="mt-1.5 text-sm text-ink-secondary leading-relaxed">{message}</p>
               </div>
             </div>
             <div className="flex gap-3 mt-6">
-              <Button variant="ghost" onClick={onClose} className="flex-1 border border-edge">
+              <Button variant="ghost" onClick={onClose} className="flex-1 border border-edge" autoFocus>
                 Cancel
               </Button>
               <Button
-                variant={danger ? 'danger' : 'yellow'}
+                variant={danger ? 'danger' : 'primary'}
                 onClick={onConfirm}
                 loading={loading}
                 className="flex-1"

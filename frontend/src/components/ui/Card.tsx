@@ -8,28 +8,34 @@ interface CardProps {
   accent?: 'pink' | 'mint' | 'yellow' | 'none';
 }
 
-const accentShadow = {
-  pink: 'shadow-brutal',
-  mint: 'shadow-brutal-mint',
-  yellow: 'shadow-brutal-yellow',
+const accentBorder = {
+  pink: 'border-t-[3px] border-t-brand',
+  mint: 'border-t-[3px] border-t-success',
+  yellow: 'border-t-[3px] border-t-warning',
   none: '',
 };
 
-const accentHover = {
-  pink: 'hover:shadow-[6px_6px_0px_#FF2D78] hover:translate-x-[-1px] hover:translate-y-[-1px]',
-  mint: 'hover:shadow-[6px_6px_0px_#00FFB3] hover:translate-x-[-1px] hover:translate-y-[-1px]',
-  yellow: 'hover:shadow-[6px_6px_0px_#FFE600] hover:translate-x-[-1px] hover:translate-y-[-1px]',
-  none: 'hover:border-surface-4',
-};
+export function Card({ children, className = '', hover = false, onClick, accent = 'none' }: CardProps) {
+  const interactive = Boolean(onClick);
 
-export function Card({ children, className = '', hover = false, onClick, accent = 'pink' }: CardProps) {
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!onClick) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onClick();
+    }
+  };
+
   return (
     <div
       onClick={onClick}
-      className={`bg-surface-2 border border-edge rounded
-        ${accentShadow[accent]}
-        ${hover ? `transition-all duration-100 cursor-pointer ${accentHover[accent]}` : ''}
-        ${onClick ? 'cursor-pointer' : ''}
+      onKeyDown={handleKeyDown}
+      role={interactive ? 'button' : undefined}
+      tabIndex={interactive ? 0 : undefined}
+      className={`bg-surface-2 border border-edge rounded-xl shadow-soft
+        ${accentBorder[accent]}
+        ${hover ? 'transition-colors duration-150 hover:border-surface-4 hover:shadow-soft-lg' : ''}
+        ${interactive ? 'cursor-pointer focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-surface-0 outline-none' : ''}
         ${className}`}
     >
       {children}

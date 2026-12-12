@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 
 interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
@@ -7,33 +7,39 @@ interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   icon?: React.ReactNode;
 }
 
-export function Input({ label, error, icon, type, className = '', ...props }: InputProps) {
+export function Input({ label, error, icon, type, className = '', id, ...props }: InputProps) {
   const [showPassword, setShowPassword] = useState(false);
   const isPassword = type === 'password';
+  const generatedId = useId();
+  const inputId = id || props.name || generatedId;
+  const errorId = error ? `${inputId}-error` : undefined;
 
   return (
     <div className="w-full">
       {label && (
-        <label className="block text-[10px] font-bold tracking-[0.12em] uppercase text-ink-secondary mb-2">
+        <label htmlFor={inputId} className="block text-sm font-medium text-ink-secondary mb-1.5">
           {label}
         </label>
       )}
       <div className="relative">
         {icon && (
-          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted">
+          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted pointer-events-none" aria-hidden="true">
             {icon}
           </span>
         )}
         <input
+          id={inputId}
           type={isPassword && showPassword ? 'text' : type}
-          className={`w-full px-4 py-2.5 rounded bg-surface-2 text-ink-primary placeholder:text-ink-muted
-            transition-colors duration-150 text-sm font-medium outline-none
+          aria-invalid={error ? true : undefined}
+          aria-describedby={errorId}
+          className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-lg bg-surface-2 text-ink-primary
+            placeholder:text-ink-muted text-sm
+            border transition-colors duration-150 outline-none
+            hover:border-surface-4
+            focus:border-brand focus:ring-2 focus:ring-brand/25
             ${icon ? 'pl-10' : ''}
-            ${isPassword ? 'pr-10' : ''}
-            ${error
-              ? 'border border-danger focus:border-danger animate-shake'
-              : 'border border-edge focus:border-neon-pink'
-            }
+            ${isPassword ? 'pr-11' : ''}
+            ${error ? 'border-danger focus:border-danger focus:ring-danger/25 animate-shake' : 'border-edge'}
             ${className}`}
           {...props}
         />
@@ -41,14 +47,17 @@ export function Input({ label, error, icon, type, className = '', ...props }: In
           <button
             type="button"
             onClick={() => setShowPassword(!showPassword)}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-secondary transition-colors"
+            aria-label={showPassword ? 'Hide password' : 'Show password'}
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 grid place-items-center w-9 h-9 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-3 transition-colors"
           >
             {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           </button>
         )}
       </div>
       {error && (
-        <p className="mt-1.5 text-xs text-danger font-medium">{error}</p>
+        <p id={errorId} className="mt-1.5 text-xs text-danger font-medium" role="alert">
+          {error}
+        </p>
       )}
     </div>
   );

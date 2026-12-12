@@ -7,99 +7,123 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Core brand - neon pink
-        neon: {
-          pink: '#FF2D78',
-          mint: '#00FFB3',
-          yellow: '#FFE600',
-          orange: '#FF6B2B',
+        // ── Brand: warm caramel, tuned for AA contrast on dark surfaces ──
+        brand: {
+          DEFAULT: '#E9A23B',
+          primary: '#E9A23B',
+          hover: '#D08F2C',
+          dark: '#B47A22',
+          mid: '#D99633',
+          main: '#E9A23B',
+          light: '#F3C783',
+          pale: 'rgba(233,162,59,0.14)',
+          fg: '#1A1206',
         },
-        // Surface hierarchy (dark)
+
+        // ── Neutral surface hierarchy (warm charcoal) ──
         surface: {
-          0: '#0A0A0A',
-          1: '#111111',
-          2: '#1A1A1A',
-          3: '#222222',
-          4: '#2A2A2A',
+          0: '#0E1013',
+          1: '#14171B',
+          2: '#1A1E23',
+          3: '#22272E',
+          4: '#2C323A',
+          hover: '#22272E',
         },
-        // Semantic
-        danger: {
-          DEFAULT: '#FF3B5C',
-          pale: 'rgba(255,59,92,0.12)',
+
+        // ── Text ──
+        ink: {
+          primary: '#F3F5F7',
+          secondary: '#C2C9D2',
+          muted: '#98A1AC',
+          disabled: '#606A75',
         },
+
+        // ── Borders ──
+        edge: '#2A3037',
+        border: '#2A3037',
+
+        // ── Semantic status colours (light enough for text on dark,
+        //    with darker `strong` fills that support white text) ──
         success: {
-          DEFAULT: '#00FFB3',
-          pale: 'rgba(0,255,179,0.12)',
+          DEFAULT: '#3DDC97',
+          pale: 'rgba(61,220,151,0.14)',
+          strong: '#1F9D6B',
+        },
+        danger: {
+          DEFAULT: '#FF7A8A',
+          pale: 'rgba(255,122,138,0.14)',
+          strong: '#D92D4B',
         },
         warning: {
-          DEFAULT: '#FFE600',
-          pale: 'rgba(255,230,0,0.12)',
+          DEFAULT: '#F2C14E',
+          pale: 'rgba(242,193,78,0.14)',
+          strong: '#B8860B',
         },
         info: {
-          DEFAULT: '#38BDF8',
-          pale: 'rgba(56,189,248,0.12)',
+          DEFAULT: '#6CB6FF',
+          pale: 'rgba(108,182,255,0.14)',
+          strong: '#1D6FB8',
         },
-        // Text
-        ink: {
-          primary: '#FFFFFF',
-          secondary: '#A0A0A0',
-          muted: '#505050',
-          disabled: '#333333',
+
+        // ── Legacy aliases kept so older class names keep rendering ──
+        neon: {
+          pink: '#FF8FA3',
+          mint: '#3DDC97',
+          yellow: '#F2C14E',
+          orange: '#FFA36B',
         },
-        // Border
-        edge: '#2A2A2A',
-        // Legacy aliases for backward compat  
-        brand: {
-          dark: '#CC0058',
-          mid: '#E0006A',
-          main: '#FF2D78',
-          light: '#FF7AAD',
-          pale: 'rgba(255,45,120,0.12)',
-        },
-        accent: '#00FFB3',
-        border: '#2A2A2A',
+        accent: '#3DDC97',
         text: {
-          primary: '#FFFFFF',
-          secondary: '#A0A0A0',
-          muted: '#505050',
+          primary: '#F3F5F7',
+          secondary: '#C2C9D2',
+          muted: '#98A1AC',
         },
       },
       fontFamily: {
-        display: ['Space Grotesk', 'sans-serif'],
-        body: ['Space Grotesk', 'sans-serif'],
-        mono: ['JetBrains Mono', 'monospace'],
+        display: ['Space Grotesk', 'Inter', 'system-ui', 'sans-serif'],
+        body: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
+        mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
+      },
+      fontSize: {
+        '2xs': ['0.6875rem', { lineHeight: '1rem' }],
       },
       borderRadius: {
         none: '0px',
-        sm: '2px',
-        DEFAULT: '4px',
-        md: '6px',
-        lg: '8px',
-        xl: '10px',
-        '2xl': '12px',
-        '3xl': '16px',
+        sm: '4px',
+        DEFAULT: '6px',
+        md: '8px',
+        lg: '10px',
+        xl: '12px',
+        '2xl': '16px',
+        '3xl': '20px',
       },
       boxShadow: {
-        // Brutalist 3D offset shadows
-        'brutal': '4px 4px 0px #FF2D78',
-        'brutal-mint': '4px 4px 0px #00FFB3',
-        'brutal-yellow': '4px 4px 0px #FFE600',
-        'brutal-sm': '2px 2px 0px #FF2D78',
-        'brutal-pressed': '1px 1px 0px #FF2D78',
-        // Neon glows
-        'glow-pink': '0 0 20px rgba(255,45,120,0.4)',
-        'glow-mint': '0 0 20px rgba(0,255,179,0.4)',
-        'glow-yellow': '0 0 20px rgba(255,230,0,0.4)',
-        // Legacy
-        'card': '4px 4px 0px #FF2D78',
-        'card-hover': '6px 6px 0px #FF2D78',
-        'modal': '8px 8px 0px #FF2D78',
+        // Soft, modern elevation
+        'soft': '0 1px 2px rgba(0,0,0,0.35), 0 1px 3px rgba(0,0,0,0.25)',
+        'soft-lg': '0 8px 24px rgba(0,0,0,0.32)',
+        'soft-xl': '0 12px 32px rgba(0,0,0,0.38)',
+        'soft-2xl': '0 24px 60px rgba(0,0,0,0.5)',
+        'card': '0 1px 2px rgba(0,0,0,0.35), 0 1px 3px rgba(0,0,0,0.25)',
+        'card-hover': '0 8px 24px rgba(0,0,0,0.32)',
+        'modal': '0 20px 50px rgba(0,0,0,0.55)',
+        // Legacy brutalist names now resolve to soft elevation
+        'brutal': '0 1px 2px rgba(0,0,0,0.35), 0 1px 3px rgba(0,0,0,0.25)',
+        'brutal-mint': '0 1px 2px rgba(0,0,0,0.35), 0 1px 3px rgba(0,0,0,0.25)',
+        'brutal-yellow': '0 1px 2px rgba(0,0,0,0.35), 0 1px 3px rgba(0,0,0,0.25)',
+        'brutal-sm': '0 1px 2px rgba(0,0,0,0.35)',
+        'brutal-pressed': 'inset 0 1px 2px rgba(0,0,0,0.4)',
+        'glow-pink': '0 0 0 1px rgba(233,162,59,0.4)',
+        'glow-mint': '0 0 0 1px rgba(61,220,151,0.4)',
+        'glow-yellow': '0 0 0 1px rgba(242,193,78,0.4)',
+      },
+      ringColor: {
+        DEFAULT: '#E9A23B',
       },
       animation: {
         'fade-in': 'fadeIn 0.2s ease-out',
         'slide-up': 'slideUp 0.2s ease-out',
         'slide-in-right': 'slideInRight 0.25s ease-out',
-        'pulse-neon': 'pulseNeon 2s ease-in-out infinite',
+        'pulse-neon': 'pulseNeon 2.4s ease-in-out infinite',
         'blink': 'blink 1s step-end infinite',
         'shake': 'shake 0.4s ease-in-out',
         'float': 'float 3s ease-in-out infinite',
@@ -119,8 +143,8 @@ export default {
           '100%': { opacity: '1', transform: 'translateX(0)' },
         },
         pulseNeon: {
-          '0%, 100%': { boxShadow: '0 0 8px rgba(255,45,120,0.6)' },
-          '50%': { boxShadow: '0 0 24px rgba(255,45,120,0.9)' },
+          '0%, 100%': { boxShadow: '0 0 0 1px rgba(233,162,59,0.3)' },
+          '50%': { boxShadow: '0 0 0 3px rgba(233,162,59,0.45)' },
         },
         blink: {
           '0%, 100%': { opacity: '1' },
@@ -137,12 +161,12 @@ export default {
         },
         pulseSoft: {
           '0%, 100%': { opacity: '1' },
-          '50%': { opacity: '0.5' },
+          '50%': { opacity: '0.55' },
         },
       },
       backgroundImage: {
-        'dot-grid': 'radial-gradient(circle, #2A2A2A 1px, transparent 1px)',
-        'line-grid': 'linear-gradient(#1A1A1A 1px, transparent 1px), linear-gradient(90deg, #1A1A1A 1px, transparent 1px)',
+        'dot-grid': 'radial-gradient(circle, #2A3037 1px, transparent 1px)',
+        'line-grid': 'linear-gradient(#1A1E23 1px, transparent 1px), linear-gradient(90deg, #1A1E23 1px, transparent 1px)',
       },
       backgroundSize: {
         'dot-20': '20px 20px',
