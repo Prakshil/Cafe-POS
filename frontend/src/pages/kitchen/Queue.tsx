@@ -10,9 +10,9 @@ import { useSSE } from '../../hooks/useSSE';
 import type { Order, OrderItem } from '../../types';
 
 const columns = [
-  { status: 'PENDING', label: 'Pending', accentColor: '#FFE600', icon: Clock, badge: 'warning' as const, next: 'COOKING' },
-  { status: 'COOKING', label: 'Cooking', accentColor: '#FF6B2B', icon: Flame, badge: 'warning' as const, next: 'READY' },
-  { status: 'READY', label: 'Ready', accentColor: '#00FFB3', icon: CheckCircle, badge: 'success' as const, next: null },
+  { status: 'PENDING', label: 'Pending', icon: Clock, badge: 'warning' as const, next: 'COOKING', accentText: 'text-warning', accentBorder: 'border-t-warning', accentBg: 'bg-warning-pale', dot: 'bg-warning' },
+  { status: 'COOKING', label: 'Cooking', icon: Flame, badge: 'info' as const, next: 'READY', accentText: 'text-info', accentBorder: 'border-t-info', accentBg: 'bg-info-pale', dot: 'bg-info' },
+  { status: 'READY', label: 'Ready', icon: CheckCircle, badge: 'success' as const, next: null, accentText: 'text-success', accentBorder: 'border-t-success', accentBg: 'bg-success-pale', dot: 'bg-success' },
 ];
 
 export default function KitchenQueue() {
@@ -26,7 +26,7 @@ export default function KitchenQueue() {
       // Only the states the kitchen renders — avoids streaming paid/cancelled history.
       const { data } = await api.get('/orders?status=PENDING,COOKING,READY,CREATED,SENT');
       setOrders(data);
-    } catch { }
+    } catch { /* keep last known queue */ }
   };
 
   useSSE({ onOrderCreated: fetchOrders, onOrderStatusUpdated: fetchOrders, onOrderItemUpdated: fetchOrders });
@@ -52,7 +52,7 @@ export default function KitchenQueue() {
     const itemIds = finalItems.map(i => i.id);
     try {
       await api.patch(`/orders/${orderId}/items/status`, { itemIds, status: nextStatus });
-      addToast('success', `Moved ${itemIds.length} items to ${nextStatus}`);
+      addToast('success', `Moved ${itemIds.length} item${itemIds.length === 1 ? '' : 's'} to ${nextStatus.toLowerCase()}`);
       setSelectedItems(new Set());
       fetchOrders();
     } catch (err: any) {
@@ -62,22 +62,22 @@ export default function KitchenQueue() {
 
   return (
     <div>
-      {/* Page Header */}
-      <div className="mb-6 flex items-center justify-between">
+      {/* Page header */}
+      <div className="mb-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div className="flex items-center gap-3">
-          <ChefHat className="w-6 h-6 text-neon-pink" />
-          <h1 className="text-2xl font-black tracking-[-0.02em] text-white uppercase">Kitchen Queue</h1>
+          <ChefHat className="w-5 h-5 text-brand" aria-hidden="true" />
+          <h1 className="font-display text-xl font-semibold text-ink-primary">Kitchen queue</h1>
         </div>
-        <div className="flex items-center gap-2">
-          <span className="status-dot active" />
-          <span className="text-[10px] font-black uppercase tracking-[0.12em] text-neon-mint">Live</span>
-          <span className="text-[10px] text-ink-muted ml-2">
+        <div className="flex items-center gap-2 text-sm">
+          <span className="status-dot active" aria-hidden="true" />
+          <span className="font-medium text-success">Live</span>
+          <span className="text-ink-muted ml-1">
             {activeKitchenOrders.length} active order{activeKitchenOrders.length !== 1 ? 's' : ''}
           </span>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 h-[calc(100vh-180px)]">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 lg:h-[calc(100vh-11rem)]">
         {columns.map((col) => {
           const ColIcon = col.icon;
           const colOrders = activeKitchenOrders
@@ -86,18 +86,20 @@ export default function KitchenQueue() {
           const totalItems = colOrders.reduce((sum, o) => sum + o.items.length, 0);
 
           return (
-            <div
+            <section
               key={col.status}
-              className="rounded border border-edge overflow-y-auto p-3 flex flex-col gap-2"
-              style={{ backgroundColor: '#0D0D0D', borderTop: `2px solid ${col.accentColor}` }}
+              className={`rounded-xl border border-edge border-t-2 ${col.accentBorder} bg-surface-1 overflow-y-auto p-3 flex flex-col gap-2.5 max-h-[70vh] md:max-h-none`}
+              aria-label={`${col.label} column`}
             >
-              {/* Column Header */}
-              <div className="flex items-center justify-between mb-1 px-1 shrink-0">
+              {/* Column header */}
+              <div className="flex items-center justify-between mb-1 px-1 shrink-0 sticky top-0 bg-surface-1 py-1">
                 <div className="flex items-center gap-2">
-                  <ColIcon className="w-4 h-4" style={{ color: col.accentColor }} />
-                  <h2 className="text-xs font-black tracking-[0.08em] uppercase text-white">{col.label}</h2>
+                  <span className={`w-6 h-6 rounded-md grid place-items-center ${col.accentBg}`}>
+                    <ColIcon className={`w-3.5 h-3.5 ${col.accentText}`} aria-hidden="true" />
+                  </span>
+                  <h2 className="text-sm font-semibold text-ink-primary">{col.label}</h2>
                 </div>
-                <Badge variant={col.badge}>{totalItems} items</Badge>
+                <Badge variant={col.badge}>{totalItems}</Badge>
               </div>
 
               <AnimatePresence>
@@ -111,62 +113,62 @@ export default function KitchenQueue() {
                       key={`${order.id}-${col.status}`}
                       initial={{ opacity: 0, y: 12 }}
                       animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, scale: 0.95 }}
+                      exit={{ opacity: 0, scale: 0.96 }}
                       layout
                     >
-                      <div
-                        className={`bg-surface-2 border rounded p-3 ${isUrgent ? 'border-danger animate-pulse-soft' : 'border-edge'}`}
-                        style={isUrgent ? {} : { boxShadow: `2px 2px 0px ${col.accentColor}` }}
-                      >
-                        {/* Order Header */}
+                      <div className={`bg-surface-2 border rounded-lg p-3 shadow-soft ${isUrgent ? 'border-danger' : 'border-edge'}`}>
+                        {/* Order header */}
                         <div className="flex items-center justify-between mb-2.5">
-                          <span className="font-mono text-xs font-bold text-ink-primary">{order.orderNumber}</span>
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded border"
-                              style={{ color: col.accentColor, borderColor: `${col.accentColor}30`, backgroundColor: `${col.accentColor}10` }}
-                            >
+                          <span className="font-mono text-sm font-semibold text-ink-primary">{order.orderNumber}</span>
+                          <div className="flex items-center gap-2">
+                            <span className={`text-2xs font-medium px-1.5 py-0.5 rounded border border-edge bg-surface-3 text-ink-secondary`}>
                               T{order.table?.number}
                             </span>
-                            <span className="text-[10px] text-ink-muted flex items-center gap-0.5">
-                              <Clock className="w-2.5 h-2.5" />
+                            <span className={`text-xs flex items-center gap-1 ${isUrgent ? 'text-danger font-medium' : 'text-ink-muted'}`}>
+                              <Clock className="w-3 h-3" aria-hidden="true" />
                               {formatDuration(order.updatedAt)}
                             </span>
                           </div>
                         </div>
 
                         {/* Items */}
-                        <div className="space-y-1.5 mb-3">
+                        <div className="space-y-0.5 mb-3">
                           {order.items.map(item => {
                             const isSelected = selectedItems.has(item.id);
                             return (
-                              <label
+                              <button
                                 key={item.id}
-                                className={`flex items-center gap-2 cursor-pointer p-1.5 rounded transition-colors ${isSelected ? 'bg-[rgba(255,45,120,0.08)]' : 'hover:bg-surface-3'}`}
-                                onClick={(e) => { e.preventDefault(); toggleItemSelection(item.id); }}
+                                onClick={() => toggleItemSelection(item.id)}
+                                aria-pressed={isSelected}
+                                aria-label={`${isSelected ? 'Deselect' : 'Select'} ${item.quantity} ${item.name}`}
+                                className={`w-full flex items-center gap-2 text-left p-1.5 rounded-md transition-colors ${
+                                  isSelected ? 'bg-brand-pale' : 'hover:bg-surface-3'
+                                }`}
                               >
-                                <div className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${isSelected ? 'bg-neon-pink border-neon-pink' : 'border-edge'}`}>
-                                  {isSelected && <CheckSquare className="w-3 h-3 text-white" />}
-                                </div>
-                                <span className={`text-xs font-semibold ${isSelected ? 'text-neon-pink' : 'text-ink-primary'}`}>
-                                  <span className="font-black">{item.quantity}×</span> {item.name}
+                                <span className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                                  isSelected ? 'bg-brand border-brand' : 'border-surface-4'
+                                }`} aria-hidden="true">
+                                  {isSelected && <CheckSquare className="w-3 h-3 text-brand-fg" />}
                                 </span>
-                              </label>
+                                <span className={`text-sm ${isSelected ? 'text-brand font-medium' : 'text-ink-primary'}`}>
+                                  <span className="font-semibold">{item.quantity}×</span> {item.name}
+                                </span>
+                              </button>
                             );
                           })}
                         </div>
 
-                        {/* Move Button */}
+                        {/* Move button */}
                         {col.next && (
                           <Button
                             size="sm"
                             className="w-full"
                             onClick={() => moveSelectedItems(order.id, col.next!, order.items)}
-                            icon={selectedInGroup > 0 ? <CheckSquare className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                            icon={selectedInGroup > 0 ? <CheckSquare className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                           >
                             {selectedInGroup > 0
-                              ? `Move ${selectedInGroup} to ${col.next}`
-                              : col.next === 'COOKING' ? 'Start All' : 'Mark Ready'}
+                              ? `Move ${selectedInGroup} to ${col.next.toLowerCase()}`
+                              : col.next === 'COOKING' ? 'Start all' : 'Mark ready'}
                           </Button>
                         )}
                       </div>
@@ -176,14 +178,14 @@ export default function KitchenQueue() {
               </AnimatePresence>
 
               {colOrders.length === 0 && (
-                <div className="flex-1 flex flex-col items-center justify-center py-8 gap-3">
-                  <ColIcon className="w-8 h-8 opacity-20" style={{ color: col.accentColor }} />
-                  <p className="text-xs text-ink-muted font-medium">
-                    {col.status === 'PENDING' ? 'All caught up! 🎉' : 'Nothing yet'}
+                <div className="flex-1 flex flex-col items-center justify-center py-10 gap-3">
+                  <ColIcon className="w-8 h-8 text-ink-disabled/40" aria-hidden="true" />
+                  <p className="text-sm text-ink-muted">
+                    {col.status === 'PENDING' ? 'All caught up' : 'Nothing yet'}
                   </p>
                 </div>
               )}
-            </div>
+            </section>
           );
         })}
       </div>

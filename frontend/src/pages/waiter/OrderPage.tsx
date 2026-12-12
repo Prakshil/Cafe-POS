@@ -4,7 +4,7 @@ import { motion } from 'framer-motion';
 import { Button } from '../../components/ui/Button';
 import { PageLoader } from '../../components/ui/Spinner';
 import { useToastStore } from '../../store/useToastStore';
-import { Search, Plus, Minus, Send, ShoppingCart } from 'lucide-react';
+import { Search, Plus, Minus, Send, ShoppingCart, X, UtensilsCrossed } from 'lucide-react';
 import { formatCurrency } from '../../lib/formatters';
 import api from '../../lib/api';
 import type { Category, Product } from '../../types';
@@ -35,6 +35,8 @@ export default function OrderPage() {
   const [isFetching, setIsFetching] = useState(false);
   const [isFetchingMore, setIsFetchingMore] = useState(false);
   const [sending, setSending] = useState(false);
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
+  const [imgErrors, setImgErrors] = useState<Set<string>>(new Set());
   const addToast = useToastStore((s) => s.addToast);
 
   useEffect(() => {
@@ -43,7 +45,7 @@ export default function OrderPage() {
   }, [search]);
 
   const fetchCategories = async () => {
-    try { const cRes = await api.get('/categories'); setCategories(cRes.data); } catch {}
+    try { const cRes = await api.get('/categories'); setCategories(cRes.data); } catch { /* non-blocking */ }
   };
 
   const fetchProducts = async () => {
@@ -56,7 +58,7 @@ export default function OrderPage() {
       if (page === 1) setProducts(pRes.data.data);
       else setProducts((prev) => [...prev, ...pRes.data.data]);
       setTotalPages(pRes.data.pagination?.totalPages || 1);
-    } catch {} finally { setLoading(false); setIsFetching(false); setIsFetchingMore(false); }
+    } catch { /* handled by empty state */ } finally { setLoading(false); setIsFetching(false); setIsFetchingMore(false); }
   };
 
   useEffect(() => { fetchCategories(); }, []);
@@ -77,6 +79,7 @@ export default function OrderPage() {
   };
 
   const total = cart.reduce((s, i) => s + i.unitPrice * i.quantity, 0);
+  const cartCount = cart.reduce((s, i) => s + i.quantity, 0);
 
   const handleSend = async () => {
     if (!cart.length) return;
@@ -85,6 +88,7 @@ export default function OrderPage() {
       const { data } = await api.post('/orders', { tableId, items: cart });
       addToast('success', `Order ${data.orderNumber} sent to kitchen!`);
       setCart([]);
+      setMobileCartOpen(false);
     } catch (err: any) {
       addToast('error', err.response?.data?.error || 'Failed to create order');
     } finally { setSending(false); }
@@ -92,127 +96,222 @@ export default function OrderPage() {
 
   if (loading) return <PageLoader />;
 
-  return (
-    <div className="flex gap-4 h-[calc(100vh-80px)]">
-      {/* Category Sidebar */}
-      <div className="w-44 shrink-0 bg-surface-2 border border-edge rounded p-2 space-y-0.5 overflow-y-auto"
-           style={{ boxShadow: '3px 3px 0px #2A2A2A' }}>
-        <div className="px-2 py-2 mb-1">
-          <p className="text-[9px] font-black tracking-[0.15em] uppercase text-ink-muted">Categories</p>
+  const cartPanel = (
+    <div className="bg-surface-2 border border-edge rounded-xl flex flex-col overflow-hidden shadow-soft h-full">
+      {/* Cart header */}
+      <div className="px-4 py-3.5 border-b border-edge flex items-center justify-between">
+        <div>
+          <div className="flex items-center gap-2">
+            <ShoppingCart className="w-4 h-4 text-warning" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-ink-primary">Table {tableNumber}</h2>
+          </div>
+          <p className="text-xs text-ink-muted mt-0.5">
+            {cart.length === 0 ? 'Empty order' : `${cartCount} item${cartCount === 1 ? '' : 's'}`}
+          </p>
         </div>
         <button
+          onClick={() => setMobileCartOpen(false)}
+          className="lg:hidden grid place-items-center w-9 h-9 rounded-lg text-ink-muted hover:bg-surface-3"
+          aria-label="Close order summary"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
+
+      {/* Cart items */}
+      <div className="flex-1 overflow-y-auto p-2 space-y-1">
+        {cart.length === 0 ? (
+          <p className="text-center text-sm text-ink-muted py-10">Add items to get started</p>
+        ) : (
+          cart.map((item) => (
+            <div key={item.productId} className="flex items-center gap-2 py-2 px-1 border-b border-edge last:border-0">
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium text-ink-primary truncate">{item.name}</p>
+                <p className="text-xs text-ink-muted">{formatCurrency(item.unitPrice)} each</p>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => updateQty(item.productId, -1)}
+                  aria-label={`Remove one ${item.name}`}
+                  className="w-8 h-8 rounded-md bg-surface-3 grid place-items-center text-ink-secondary hover:text-danger hover:bg-danger-pale transition-colors"
+                >
+                  <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+                <span className="text-sm font-semibold text-ink-primary w-6 text-center tabular-nums">{item.quantity}</span>
+                <button
+                  onClick={() => updateQty(item.productId, 1)}
+                  aria-label={`Add one ${item.name}`}
+                  className="w-8 h-8 rounded-md bg-surface-3 grid place-items-center text-ink-secondary hover:text-brand hover:bg-brand-pale transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+              <span className="text-sm font-semibold text-brand w-16 text-right tabular-nums">
+                {formatCurrency(item.unitPrice * item.quantity)}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Cart footer */}
+      <div className="p-4 border-t border-edge space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-sm text-ink-muted">Total</span>
+          <span className="text-xl font-semibold text-ink-primary tabular-nums">{formatCurrency(total)}</span>
+        </div>
+        <Button
+          className="w-full"
+          size="lg"
+          icon={<Send className="w-4 h-4" />}
+          loading={sending}
+          disabled={!cart.length}
+          onClick={handleSend}
+        >
+          Send to kitchen
+        </Button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex flex-col lg:flex-row gap-4 lg:h-[calc(100vh-6.5rem)]">
+      {/* Category sidebar (desktop) */}
+      <nav className="hidden lg:block w-48 shrink-0 bg-surface-2 border border-edge rounded-xl p-2 overflow-y-auto" aria-label="Categories">
+        <p className="px-2 py-2 text-xs font-medium text-ink-muted">Categories</p>
+        <button
           onClick={() => handleCategoryClick(null)}
-          className={`w-full text-left px-3 py-2 rounded text-xs font-bold uppercase tracking-wide transition-all border-l-2 ${
+          aria-pressed={!selectedCat}
+          className={`w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-colors border-l-2 ${
             !selectedCat
-              ? 'bg-[rgba(255,45,120,0.1)] text-neon-pink border-neon-pink'
+              ? 'bg-brand-pale text-brand border-brand'
               : 'text-ink-muted hover:text-ink-secondary hover:bg-surface-3 border-transparent'
           }`}
         >
-          All Products
+          All products
         </button>
         {categories.map((cat) => (
           <button
             key={cat.id}
             onClick={() => handleCategoryClick(cat.id)}
-            className={`w-full text-left px-3 py-2 rounded text-xs font-bold uppercase tracking-wide transition-all border-l-2 ${
+            aria-pressed={selectedCat === cat.id}
+            className={`w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-colors border-l-2 ${
               selectedCat === cat.id
-                ? 'bg-[rgba(255,45,120,0.1)] text-neon-pink border-neon-pink'
+                ? 'bg-brand-pale text-brand border-brand'
                 : 'text-ink-muted hover:text-ink-secondary hover:bg-surface-3 border-transparent'
             }`}
           >
             {cat.icon} {cat.name}
           </button>
         ))}
-      </div>
+      </nav>
 
-      {/* Product Grid */}
+      {/* Products */}
       <div className="flex-1 flex flex-col min-w-0">
+        {/* Mobile category chips */}
+        <div className="lg:hidden flex items-center gap-1.5 mb-3 overflow-x-auto pb-1 scrollbar-none">
+          <button
+            onClick={() => handleCategoryClick(null)}
+            aria-pressed={!selectedCat}
+            className={`px-3 min-h-[34px] text-sm font-medium rounded-lg whitespace-nowrap transition-colors ${
+              !selectedCat ? 'bg-brand text-brand-fg' : 'bg-surface-2 text-ink-muted border border-edge'
+            }`}
+          >
+            All
+          </button>
+          {categories.map((cat) => (
+            <button
+              key={cat.id}
+              onClick={() => handleCategoryClick(cat.id)}
+              aria-pressed={selectedCat === cat.id}
+              className={`px-3 min-h-[34px] text-sm font-medium rounded-lg whitespace-nowrap transition-colors ${
+                selectedCat === cat.id ? 'bg-brand text-brand-fg' : 'bg-surface-2 text-ink-muted border border-edge'
+              }`}
+            >
+              {cat.icon} {cat.name}
+            </button>
+          ))}
+        </div>
+
         {/* Search */}
         <div className="relative mb-3">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-ink-muted" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-muted pointer-events-none" aria-hidden="true" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search products..."
-            className="w-full pl-9 pr-4 py-2 rounded border border-edge bg-surface-2 text-xs text-ink-primary placeholder:text-ink-muted focus:border-neon-pink outline-none transition-colors"
+            placeholder="Search products…"
+            aria-label="Search products"
+            className="w-full min-h-[44px] pl-10 pr-4 py-2.5 rounded-lg border border-edge bg-surface-2 text-sm text-ink-primary placeholder:text-ink-muted focus:border-brand focus:ring-2 focus:ring-brand/25 outline-none transition-colors"
           />
         </div>
 
-        {/* Grid */}
-        <div className="flex-1 flex flex-col relative overflow-y-auto pb-4">
+        {/* Product grid */}
+        <div className="flex-1 flex flex-col relative overflow-y-auto pb-24 lg:pb-4">
           {isFetching && !loading && (
-            <div className="absolute inset-0 bg-[rgba(10,10,10,0.7)] z-10 flex items-center justify-center rounded">
+            <div className="absolute inset-0 bg-surface-0/70 z-10 flex items-center justify-center rounded-lg">
               <PageLoader />
             </div>
           )}
 
-          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
             {products.map((product) => {
               const inCart = cart.find((i) => i.productId === product.id);
+              const showImage = product.imageUrl && !imgErrors.has(product.id);
               return (
-                <motion.div key={product.id} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}>
-                  <div
-                    className="bg-surface-2 border rounded-xl overflow-hidden cursor-pointer relative transition-all group hover:border-neon-pink/50"
-                    style={{ 
-                      boxShadow: inCart ? '6px 6px 0px var(--neon-pink)' : '4px 4px 0px var(--edge)',
-                      borderColor: inCart ? 'var(--neon-pink)' : 'var(--edge)',
-                    }}
+                <motion.div key={product.id} whileHover={{ y: -2 }} whileTap={{ scale: 0.98 }}>
+                  <button
                     onClick={() => addToCart(product)}
+                    className={`w-full text-left bg-surface-2 border rounded-xl overflow-hidden relative transition-colors group shadow-soft hover:shadow-soft-lg ${
+                      inCart ? 'border-brand' : 'border-edge hover:border-surface-4'
+                    }`}
+                    aria-label={`Add ${product.name} to order`}
                   >
                     {inCart && (
-                      <div
-                        className="absolute top-2 right-2 z-10 w-7 h-7 bg-neon-pink text-white text-xs font-black rounded-full flex items-center justify-center shadow-lg transform scale-110"
-                        style={{ boxShadow: '0 0 15px rgba(255,45,120,0.4)' }}
-                      >
+                      <span className="absolute top-2 right-2 z-10 w-6 h-6 bg-brand text-brand-fg text-xs font-semibold rounded-full grid place-items-center shadow-soft" aria-label={`${inCart.quantity} in order`}>
                         {inCart.quantity}
-                      </div>
+                      </span>
                     )}
-                    
+
                     <div className="relative aspect-[16/10] overflow-hidden bg-surface-3 border-b border-edge">
-                      {product.imageUrl ? (
-                        <img 
-                          src={product.imageUrl} 
-                          alt={product.name} 
-                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110" 
-                          loading="lazy" 
+                      {showImage ? (
+                        <img
+                          src={product.imageUrl!}
+                          alt={product.name}
+                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                          loading="lazy"
+                          onError={() => setImgErrors(prev => new Set(prev).add(product.id))}
                         />
                       ) : (
-                        <div className="w-full h-full flex items-center justify-center">
-                          <span className="text-3xl opacity-50">{product.category?.icon || '🍽️'}</span>
+                        <div className="w-full h-full grid place-items-center text-ink-disabled">
+                          <UtensilsCrossed className="w-7 h-7" aria-hidden="true" />
                         </div>
                       )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-surface-2/60 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
                     </div>
 
-                    <div className="p-4">
+                    <div className="p-3">
                       <div className="flex items-start justify-between gap-2 mb-1">
-                        <h3 className="text-sm font-black text-ink-primary truncate leading-tight">{product.name}</h3>
-                        <span className="text-sm font-black text-neon-pink shrink-0">{formatCurrency(product.price)}</span>
+                        <h3 className="text-sm font-medium text-ink-primary leading-tight line-clamp-2">{product.name}</h3>
+                        <span className="text-sm font-semibold text-brand shrink-0 tabular-nums">{formatCurrency(product.price)}</span>
                       </div>
-                      
-                      {product.description ? (
-                        <p className="text-[10px] text-ink-muted line-clamp-2 min-h-[2.5em] leading-relaxed">
-                          {product.description}
-                        </p>
-                      ) : (
-                        <div className="h-[2.5em]" />
+                      {product.description && (
+                        <p className="text-xs text-ink-muted line-clamp-2 leading-relaxed">{product.description}</p>
                       )}
                     </div>
-                  </div>
+                  </button>
                 </motion.div>
               );
             })}
 
             {products.length === 0 && !loading && (
               <div className="col-span-full text-center py-10">
-                <p className="text-xs text-ink-muted font-medium">No products found.</p>
+                <p className="text-sm text-ink-muted">No products found.</p>
               </div>
             )}
 
             {page < totalPages && (
-              <div className="col-span-full pt-4 flex justify-center mt-auto">
+              <div className="col-span-full pt-4 flex justify-center">
                 <Button variant="outline" loading={isFetchingMore} onClick={() => setPage((p) => p + 1)} size="sm">
-                  Load More
+                  Load more
                 </Button>
               </div>
             )}
@@ -220,77 +319,37 @@ export default function OrderPage() {
         </div>
       </div>
 
-      {/* Cart Panel */}
-      <div
-        className="w-72 shrink-0 bg-surface-2 border border-edge rounded flex flex-col overflow-hidden"
-        style={{ boxShadow: '4px 4px 0px #FFE600', borderTop: '2px solid #FFE600' }}
-      >
-        {/* Cart Header */}
-        <div className="px-5 py-4 border-b border-edge">
-          <div className="flex items-center gap-2">
-            <ShoppingCart className="w-4 h-4 text-neon-yellow" />
-            <h2 className="text-sm font-black tracking-[-0.01em] uppercase text-white">
-              Table {tableNumber}
-            </h2>
-          </div>
-          <p className="text-[10px] text-ink-muted mt-0.5 font-medium">
-            {cart.length === 0 ? 'Empty order' : `${cart.reduce((s, i) => s + i.quantity, 0)} items`}
-          </p>
-        </div>
+      {/* Cart (desktop) */}
+      <aside className="hidden lg:block w-80 shrink-0" aria-label="Current order">
+        {cartPanel}
+      </aside>
 
-        {/* Cart Items */}
-        <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
-          {cart.length === 0 ? (
-            <p className="text-center text-xs text-ink-muted py-8 font-medium">Add items to get started</p>
-          ) : (
-            cart.map((item) => (
-              <div key={item.productId} className="flex items-center gap-2 py-2 border-b border-edge last:border-0">
-                <div className="flex-1 min-w-0">
-                  <p className="text-xs font-bold text-ink-primary truncate">{item.name}</p>
-                  <p className="text-[10px] text-ink-muted">{formatCurrency(item.unitPrice)} each</p>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => updateQty(item.productId, -1)}
-                    className="w-5 h-5 rounded bg-surface-3 flex items-center justify-center hover:bg-[rgba(255,59,92,0.15)] hover:text-danger transition-colors"
-                  >
-                    <Minus className="w-2.5 h-2.5" />
-                  </button>
-                  <span className="text-xs font-black text-ink-primary w-4 text-center">{item.quantity}</span>
-                  <button
-                    onClick={() => updateQty(item.productId, 1)}
-                    className="w-5 h-5 rounded bg-surface-3 flex items-center justify-center hover:bg-[rgba(255,45,120,0.15)] hover:text-neon-pink transition-colors"
-                  >
-                    <Plus className="w-2.5 h-2.5" />
-                  </button>
-                </div>
-                <span className="text-xs font-black text-neon-pink w-14 text-right">
-                  {formatCurrency(item.unitPrice * item.quantity)}
-                </span>
-              </div>
-            ))
-          )}
-        </div>
-
-        {/* Cart Footer */}
-        <div className="p-4 border-t border-edge space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-black tracking-[0.1em] uppercase text-ink-muted">Total</span>
-            <span className="text-xl font-black text-neon-yellow">{formatCurrency(total)}</span>
-          </div>
-          <Button
-            className="w-full"
-            size="lg"
-            variant="yellow"
-            icon={<Send className="w-4 h-4" />}
-            loading={sending}
-            disabled={!cart.length}
-            onClick={handleSend}
+      {/* Mobile cart trigger */}
+      {cart.length > 0 && !mobileCartOpen && (
+        <div className="lg:hidden fixed bottom-4 left-4 right-4 z-30">
+          <button
+            onClick={() => setMobileCartOpen(true)}
+            className="w-full min-h-[52px] flex items-center justify-between gap-3 px-4 bg-brand text-brand-fg rounded-xl shadow-soft-lg font-semibold"
+            aria-label={`View order, ${cartCount} items, total ${formatCurrency(total)}`}
           >
-            Send to Kitchen
-          </Button>
+            <span className="flex items-center gap-2">
+              <ShoppingCart className="w-4 h-4" aria-hidden="true" />
+              {cartCount} item{cartCount === 1 ? '' : 's'}
+            </span>
+            <span className="tabular-nums">{formatCurrency(total)}</span>
+          </button>
         </div>
-      </div>
+      )}
+
+      {/* Mobile cart sheet */}
+      {mobileCartOpen && (
+        <div className="lg:hidden fixed inset-0 z-40">
+          <div className="absolute inset-0 bg-black/60" onClick={() => setMobileCartOpen(false)} aria-hidden="true" />
+          <div className="absolute bottom-0 left-0 right-0 max-h-[80vh] flex flex-col rounded-t-2xl overflow-hidden bg-surface-2 shadow-modal">
+            {cartPanel}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -2,11 +2,17 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Lock, Shield, Zap, ArrowRight } from 'lucide-react';
+import { Lock, Shield, Zap, ArrowRight, CheckCircle2 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { useToastStore } from '../../store/useToastStore';
 import api from '../../lib/api';
+
+const requirements = [
+  'At least 8 characters',
+  'Mix of upper and lower case',
+  'At least one number or symbol',
+];
 
 export default function SetPassword() {
   const [searchParams] = useSearchParams();
@@ -24,7 +30,7 @@ export default function SetPassword() {
       const payload = JSON.parse(atob(token.split('.')[1]));
       roleFromToken = payload.role || '';
     }
-  } catch {}
+  } catch { /* ignore malformed token */ }
 
   const getStrength = (p: string) => {
     let s = 0;
@@ -38,7 +44,22 @@ export default function SetPassword() {
 
   const strength = getStrength(password);
   const strengthLabels = ['', 'Weak', 'Fair', 'Good', 'Strong', 'Excellent'];
-  const strengthColors = ['', '#FF3B5C', '#FF6B2B', '#FFE600', '#00FFB3', '#00FFB3'];
+  const strengthBar = [
+    '',
+    'bg-danger',
+    'bg-warning',
+    'bg-warning',
+    'bg-success',
+    'bg-success',
+  ];
+  const strengthText = [
+    '',
+    'text-danger',
+    'text-warning',
+    'text-warning',
+    'text-success',
+    'text-success',
+  ];
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -59,175 +80,175 @@ export default function SetPassword() {
 
   if (!token) {
     return (
-      <div className="min-h-screen flex items-center justify-center dot-grid" style={{ backgroundColor: '#0A0A0A' }}>
-        <div className="text-center bg-surface-1 border border-edge rounded p-10"
-             style={{ boxShadow: '6px 6px 0px #FF3B5C' }}>
-          <div className="w-12 h-12 bg-[rgba(255,59,92,0.12)] border border-[rgba(255,59,92,0.25)] rounded flex items-center justify-center mx-auto mb-4">
-            <Shield className="w-6 h-6 text-danger" />
+      <div className="min-h-screen flex items-center justify-center bg-surface-0 px-6">
+        <div className="w-full max-w-sm text-center bg-surface-1 border border-edge rounded-2xl p-8 shadow-soft-lg">
+          <div className="w-12 h-12 bg-danger-pale border border-danger/30 rounded-xl grid place-items-center mx-auto mb-5">
+            <Shield className="w-6 h-6 text-danger" aria-hidden="true" />
           </div>
-          <h2 className="text-lg font-black uppercase tracking-[-0.01em] text-ink-primary mb-2">Invalid Link</h2>
-          <p className="text-xs text-ink-muted mb-6 leading-relaxed">This invite link is invalid or has expired.</p>
-          <Button onClick={() => navigate('/login')}>Go to Login</Button>
+          <h2 className="font-display text-lg font-semibold text-ink-primary mb-1.5">Invalid invite link</h2>
+          <p className="text-sm text-ink-muted mb-6 leading-relaxed">
+            This invite link is invalid or has expired. Ask an admin for a new invite.
+          </p>
+          <Button onClick={() => navigate('/login')} className="w-full">
+            Go to sign in
+          </Button>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen flex dot-grid" style={{ backgroundColor: '#0A0A0A' }}>
-      {/* Left Panel */}
-      <motion.div
-        initial={{ opacity: 0, x: -40 }}
-        animate={{ opacity: 1, x: 0 }}
-        transition={{ duration: 0.5 }}
-        className="hidden lg:flex lg:w-1/2 flex-col justify-between p-14 relative overflow-hidden border-r border-edge"
-        style={{ backgroundColor: '#0D0D0D' }}
+    <div className="min-h-screen flex bg-surface-0">
+      {/* ── Brand panel ── */}
+      <motion.aside
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.4 }}
+        className="hidden lg:flex lg:w-[46%] flex-col justify-between p-12 relative overflow-hidden border-r border-edge bg-surface-1"
+        aria-label="About account security"
       >
-        {/* Geometric decorations */}
-        <div className="absolute inset-0 overflow-hidden pointer-events-none">
-          <div className="absolute top-12 right-12 w-32 h-32 border border-[rgba(0,255,179,0.2)]" />
-          <div className="absolute top-16 right-16 w-32 h-32 border border-[rgba(0,255,179,0.1)]" />
-          <div className="absolute bottom-24 left-16 w-40 h-40 border border-[rgba(255,45,120,0.15)]" />
-          <div className="absolute bottom-20 left-12 w-40 h-40 border border-[rgba(255,45,120,0.08)]" />
-        </div>
+        <div className="absolute inset-0 dot-grid opacity-40 pointer-events-none" />
+        <div
+          className="absolute -top-32 -left-24 w-96 h-96 rounded-full pointer-events-none"
+          style={{ background: 'radial-gradient(circle, rgba(61,220,151,0.16), transparent 70%)' }}
+          aria-hidden="true"
+        />
 
-        {/* Logo */}
-        <div className="relative z-10">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 bg-neon-pink rounded flex items-center justify-center"
-                 style={{ boxShadow: '3px 3px 0px rgba(255,45,120,0.4)' }}>
-              <Zap className="w-5 h-5 text-white" strokeWidth={2.5} />
-            </div>
-            <div>
-              <p className="text-[11px] font-black tracking-[0.2em] uppercase text-neon-pink">Indus POS</p>
-            </div>
+        <div className="relative z-10 flex items-center gap-3">
+          <div className="w-10 h-10 bg-brand rounded-xl grid place-items-center shadow-soft">
+            <Zap className="w-5 h-5 text-brand-fg" strokeWidth={2.5} aria-hidden="true" />
           </div>
+          <p className="text-base font-semibold text-ink-primary">Indus POS</p>
         </div>
 
-        {/* Hero text */}
-        <div className="relative z-10">
-          <h1 className="text-5xl font-black leading-none tracking-[-0.04em] text-white mb-2">
-            SECURE
+        <div className="relative z-10 max-w-md">
+          <h1 className="font-display text-4xl xl:text-5xl font-semibold leading-[1.08] tracking-tight text-ink-primary">
+            Set up
+            <br />
+            <span className="text-success">secure access.</span>
           </h1>
-          <h1 className="text-5xl font-black leading-none tracking-[-0.04em] text-neon-mint mb-5">
-            ACCESS
-          </h1>
-          <p className="text-sm text-ink-secondary leading-relaxed max-w-xs font-medium">
-            Set a strong password to protect your Indus POS account. You only need to do this once.
+          <p className="mt-5 text-base text-ink-secondary leading-relaxed">
+            Choose a strong password to protect your account. You only need to do this once.
           </p>
+
+          <ul className="mt-8 space-y-3">
+            {requirements.map((item) => (
+              <li key={item} className="flex items-center gap-3 text-sm text-ink-secondary">
+                <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
+                {item}
+              </li>
+            ))}
+          </ul>
         </div>
 
-        <div className="relative z-10">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-surface-2 border border-edge rounded">
-            <Shield className="w-3 h-3 text-neon-mint" />
-            <span className="text-[9px] font-black uppercase tracking-[0.15em] text-ink-secondary">Invite-Only Access</span>
-          </div>
+        <div className="relative z-10 flex items-center gap-2 text-xs text-ink-muted">
+          <Shield className="w-3.5 h-3.5 text-success" aria-hidden="true" />
+          Invite-only access
         </div>
-      </motion.div>
+      </motion.aside>
 
-      {/* Right Form */}
-      <motion.div
-        initial={{ opacity: 0, x: 40 }}
-        animate={{ opacity: 1, x: 0 }}
-        transition={{ duration: 0.5 }}
-        className="flex-1 flex items-center justify-center px-8 py-12"
-      >
-        <div className="w-full max-w-sm">
-          {/* Mobile logo */}
-          <div className="lg:hidden flex items-center gap-2 mb-10">
-            <div className="w-8 h-8 bg-neon-pink rounded flex items-center justify-center">
-              <Zap className="w-4 h-4 text-white" strokeWidth={2.5} />
+      {/* ── Form ── */}
+      <main className="flex-1 flex items-center justify-center px-6 py-12 sm:px-10">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4 }}
+          className="w-full max-w-sm"
+        >
+          <div className="lg:hidden flex items-center gap-2.5 mb-10">
+            <div className="w-9 h-9 bg-brand rounded-xl grid place-items-center">
+              <Zap className="w-4 h-4 text-brand-fg" strokeWidth={2.5} aria-hidden="true" />
             </div>
-            <span className="text-sm font-black tracking-[-0.02em] text-white">INDUS POS</span>
+            <span className="text-base font-semibold text-ink-primary">Indus POS</span>
           </div>
 
-          {/* Form card */}
-          <div className="bg-surface-1 border border-edge rounded p-7"
-               style={{ boxShadow: '6px 6px 0px #00FFB3' }}>
-            <div className="mb-6">
-              <h2 className="text-xl font-black tracking-[-0.02em] text-white mb-1">SET PASSWORD</h2>
-              <p className="text-xs text-ink-muted leading-relaxed">Create a secure password for your account.</p>
-              {roleFromToken && (
-                <div className="mt-3 inline-flex items-center gap-2 px-2.5 py-1 bg-[rgba(0,255,179,0.1)] border border-[rgba(0,255,179,0.25)] rounded">
-                  <Shield className="w-3 h-3 text-neon-mint" />
-                  <span className="text-[10px] font-black uppercase tracking-[0.1em] text-neon-mint">Role: {roleFromToken}</span>
+          <div className="mb-7">
+            <h2 className="font-display text-2xl font-semibold text-ink-primary">Set your password</h2>
+            <p className="mt-1.5 text-sm text-ink-muted">Create a password for your account.</p>
+            {roleFromToken && (
+              <span className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-1 bg-success-pale border border-success/30 rounded-full text-xs font-medium text-success">
+                <Shield className="w-3 h-3" aria-hidden="true" />
+                Role: {roleFromToken}
+              </span>
+            )}
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <Input
+                label="New password"
+                type="password"
+                name="password"
+                autoComplete="new-password"
+                placeholder="At least 8 characters"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                icon={<Lock className="w-4 h-4" />}
+                required
+              />
+              {password && (
+                <div className="mt-2 flex items-center gap-2" aria-live="polite">
+                  <div className="flex-1 flex gap-1" aria-hidden="true">
+                    {[1, 2, 3, 4, 5].map((i) => (
+                      <div
+                        key={i}
+                        className={`h-1 flex-1 rounded-full transition-colors duration-200 ${
+                          i <= strength ? strengthBar[strength] : 'bg-surface-4'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <span className={`text-xs font-medium ${strengthText[strength] || 'text-ink-muted'}`}>
+                    {strengthLabels[strength]}
+                  </span>
                 </div>
               )}
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div>
-                <Input
-                  label="New Password"
-                  type="password"
-                  placeholder="At least 8 characters"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  icon={<Lock className="w-3.5 h-3.5" />}
-                  required
-                />
-                {password && (
-                  <div className="mt-2 flex items-center gap-2">
-                    <div className="flex-1 flex gap-1">
-                      {[1, 2, 3, 4, 5].map((i) => (
-                        <div
-                          key={i}
-                          className="h-1 flex-1 rounded-none transition-colors duration-200"
-                          style={{ backgroundColor: i <= strength ? strengthColors[strength] : '#2A2A2A' }}
-                        />
-                      ))}
-                    </div>
-                    <span className="text-[10px] font-bold uppercase tracking-[0.08em]"
-                          style={{ color: strengthColors[strength] || '#505050' }}>
-                      {strengthLabels[strength]}
-                    </span>
-                  </div>
-                )}
-              </div>
+            <Input
+              label="Confirm password"
+              type="password"
+              name="confirmPassword"
+              autoComplete="new-password"
+              placeholder="Re-enter password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              icon={<Lock className="w-4 h-4" />}
+              error={confirmPassword && password !== confirmPassword ? 'Passwords do not match' : undefined}
+              required
+            />
 
-              <Input
-                label="Confirm Password"
-                type="password"
-                placeholder="Re-enter password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                icon={<Lock className="w-3.5 h-3.5" />}
-                error={confirmPassword && password !== confirmPassword ? 'Passwords do not match' : undefined}
-                required
-              />
-
-              {error && (
-                <motion.div
-                  initial={{ opacity: 0, y: -4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="flex items-center gap-2 px-4 py-2.5 bg-[rgba(255,59,92,0.1)] border border-[rgba(255,59,92,0.25)] rounded"
-                >
-                  <span className="w-1.5 h-1.5 bg-danger rounded-full shrink-0" />
-                  <p className="text-xs text-danger font-medium">{error}</p>
-                </motion.div>
-              )}
-
-              <Button
-                type="submit"
-                loading={loading}
-                className="w-full mt-1"
-                size="lg"
-                variant="mint"
-                icon={!loading ? <ArrowRight className="w-4 h-4" /> : undefined}
+            {error && (
+              <motion.div
+                initial={{ opacity: 0, y: -4 }}
+                animate={{ opacity: 1, y: 0 }}
+                role="alert"
+                className="flex items-start gap-2.5 px-3.5 py-2.5 bg-danger-pale border border-danger/30 rounded-lg"
               >
-                Set Password
-              </Button>
-            </form>
-          </div>
+                <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-danger shrink-0" aria-hidden="true" />
+                <p className="text-sm text-danger font-medium">{error}</p>
+              </motion.div>
+            )}
 
-          <p className="mt-5 text-center text-xs text-ink-muted">
+            <Button
+              type="submit"
+              loading={loading}
+              className="w-full mt-1"
+              size="lg"
+              icon={!loading ? <ArrowRight className="w-4 h-4" /> : undefined}
+            >
+              Set password
+            </Button>
+          </form>
+
+          <p className="mt-6 text-center text-sm text-ink-muted">
             Already have a password?{' '}
-            <a href="/login" className="text-neon-pink hover:underline font-bold">
-              Sign In
+            <a href="/login" className="text-brand hover:text-brand-light font-medium transition-colors">
+              Sign in
             </a>
           </p>
-        </div>
-      </motion.div>
+        </motion.div>
+      </main>
     </div>
   );
 }

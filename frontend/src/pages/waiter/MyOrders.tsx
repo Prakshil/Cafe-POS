@@ -4,20 +4,19 @@ import { Button } from '../../components/ui/Button';
 import { PageLoader } from '../../components/ui/Spinner';
 import { useToastStore } from '../../store/useToastStore';
 import { formatCurrency, formatTime } from '../../lib/formatters';
-import { CheckCircle, CreditCard, Banknote, QrCode, CheckSquare, ClipboardList } from 'lucide-react';
+import { CheckCircle, CreditCard, Banknote, QrCode, CheckSquare, ClipboardList, MoveRight } from 'lucide-react';
 import api from '../../lib/api';
 import { useSSE } from '../../hooks/useSSE';
 import type { Order, OrderItem, Payment } from '../../types';
 import BillModal from '../../components/shared/BillModal';
 import UpiQrModal from '../../components/shared/UpiQrModal';
 import TransferOrderModal from '../../components/shared/TransferOrderModal';
-import { MoveRight } from 'lucide-react';
 
-const itemStatusColor: Record<string, string> = {
-  PENDING: '#505050',
-  COOKING: '#FF6B2B',
-  READY: '#00FFB3',
-  SERVED: '#2A2A2A',
+const itemStatusClass: Record<string, string> = {
+  PENDING: 'bg-surface-3 text-ink-muted border-edge',
+  COOKING: 'bg-warning-pale text-warning border-warning/30',
+  READY: 'bg-success-pale text-success border-success/30',
+  SERVED: 'bg-surface-3 text-ink-muted border-edge',
 };
 
 const orderStatusVariant = (status: string): 'success' | 'warning' | 'danger' | 'neutral' | 'info' | 'pink' => {
@@ -73,7 +72,7 @@ export default function MyOrders() {
     try {
       await api.patch(`/orders/${orderId}/items/status`, { itemIds, status: 'SERVED' });
       addToast('success', `Marked ${itemIds.length} item(s) as served`);
-      setSelectedItems(new Set()); 
+      setSelectedItems(new Set());
       queryClient.invalidateQueries({ queryKey: ['orders'] });
     } catch (err: any) { addToast('error', err.response?.data?.error || 'Failed'); }
   };
@@ -84,7 +83,7 @@ export default function MyOrders() {
       if (method === 'UPI' && data.upiQrData) {
         setActiveUpiPayment(data);
       } else if (method === 'CASH') {
-        addToast('success', 'Cash payment pending. Hand to Cashier.');
+        addToast('success', 'Cash payment pending. Hand to cashier.');
       } else {
         addToast('success', `${method} payment initiated`);
       }
@@ -97,19 +96,19 @@ export default function MyOrders() {
   return (
     <div>
       <div className="flex items-center gap-3 mb-6">
-        <ClipboardList className="w-5 h-5 text-neon-mint" />
-        <h1 className="text-2xl font-black tracking-[-0.02em] text-white uppercase">My Orders</h1>
+        <ClipboardList className="w-5 h-5 text-brand" aria-hidden="true" />
+        <h1 className="font-display text-xl font-semibold text-ink-primary">My orders</h1>
         {orders.length > 0 && (
-          <span className="text-[10px] font-black uppercase tracking-[0.1em] px-2 py-1 bg-[rgba(0,255,179,0.1)] border border-[rgba(0,255,179,0.2)] rounded text-neon-mint">
+          <span className="text-xs font-medium px-2 py-0.5 bg-brand-pale border border-brand/30 rounded-full text-brand">
             {orders.length} active
           </span>
         )}
       </div>
 
       {orders.length === 0 ? (
-        <div className="p-14 text-center bg-surface-2 border border-edge rounded" style={{ boxShadow: '4px 4px 0px #00FFB3' }}>
-          <ClipboardList className="w-10 h-10 text-neon-mint mx-auto mb-4" />
-          <p className="text-xs text-ink-muted font-medium">No active orders</p>
+        <div className="p-14 text-center bg-surface-2 border border-edge rounded-xl">
+          <ClipboardList className="w-10 h-10 text-ink-disabled mx-auto mb-4" aria-hidden="true" />
+          <p className="text-sm text-ink-muted">No active orders</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
@@ -126,60 +125,62 @@ export default function MyOrders() {
             return (
               <div
                 key={order.id}
-                className="bg-surface-2 border border-edge rounded p-5"
-                style={{ boxShadow: `4px 4px 0px ${isPaid ? '#00FFB3' : readyItems.length > 0 ? '#FF6B2B' : '#2A2A2A'}` }}
+                className={`bg-surface-2 border rounded-xl p-5 shadow-soft ${
+                  isPaid ? 'border-success/30' : readyItems.length > 0 ? 'border-warning/30' : 'border-edge'
+                }`}
               >
-                {/* Order Header */}
+                {/* Order header */}
                 <div className="flex items-center justify-between mb-3">
                   <div>
-                    <h3 className="font-mono text-xs font-bold text-ink-primary">{order.orderNumber}</h3>
-                    <p className="text-[10px] text-ink-muted mt-0.5">
+                    <h3 className="font-mono text-sm font-semibold text-ink-primary">{order.orderNumber}</h3>
+                    <p className="text-xs text-ink-muted mt-0.5">
                       Table {order.table?.number} · {formatTime(order.createdAt)}
                     </p>
                   </div>
                   <Badge variant={orderStatusVariant(order.status)} dot>{order.status}</Badge>
                 </div>
 
-                {/* Payment Status */}
+                {/* Payment status */}
                 <div className="flex gap-2 mb-4 flex-wrap">
                   <Badge variant={isPaid ? 'success' : paymentStatus === 'PENDING' ? 'warning' : 'neutral'}>
-                    {isPaid ? `${paymentMethod || 'ONLINE'} PAID` : paymentStatus}
+                    {isPaid ? `${paymentMethod || 'ONLINE'} paid` : paymentStatus}
                   </Badge>
-                  {isPaid && paymentMethod === 'UPI' && <Badge variant="info">Online Payment</Badge>}
+                  {isPaid && paymentMethod === 'UPI' && <Badge variant="info">Online payment</Badge>}
                 </div>
 
                 {/* Items */}
-                <div className="space-y-1 mb-4 bg-surface-1 p-3 rounded border border-edge">
-                  <h4 className="text-[9px] font-black tracking-[0.12em] uppercase text-ink-muted mb-2">Items</h4>
+                <div className="space-y-1.5 mb-4 bg-surface-1 p-3 rounded-lg border border-edge">
+                  <h4 className="text-xs font-medium text-ink-muted mb-2">Items</h4>
                   {items.map((item: any) => {
                     const isReady = item.itemStatus === 'READY';
                     const isSelected = selectedItems.has(item.id);
-                    const statusColor = itemStatusColor[item.itemStatus || 'PENDING'];
+                    const statusClass = itemStatusClass[item.itemStatus || 'PENDING'];
                     return (
-                      <div key={item.id} className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
+                      <div key={item.id} className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
                           {isReady ? (
                             <button
                               onClick={() => toggleItemSelection(item.id)}
-                              className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${isSelected ? 'bg-neon-pink border-neon-pink' : 'border-edge'}`}
+                              aria-label={`${isSelected ? 'Deselect' : 'Select'} ${item.name}`}
+                              aria-pressed={isSelected}
+                              className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                                isSelected ? 'bg-brand border-brand' : 'border-surface-4 hover:border-brand'
+                              }`}
                             >
-                              {isSelected && <CheckSquare className="w-3 h-3 text-white" />}
+                              {isSelected && <CheckSquare className="w-3.5 h-3.5 text-brand-fg" aria-hidden="true" />}
                             </button>
                           ) : (
-                            <div className="w-4 h-4" />
+                            <div className="w-5 h-5 shrink-0" aria-hidden="true" />
                           )}
-                          <span className={`text-xs ${item.itemStatus === 'SERVED' ? 'line-through text-ink-muted' : 'text-ink-primary'}`}>
-                            <span className="font-black">{item.quantity}×</span> {item.name}
+                          <span className={`text-sm truncate ${item.itemStatus === 'SERVED' ? 'line-through text-ink-muted' : 'text-ink-primary'}`}>
+                            <span className="font-semibold">{item.quantity}×</span> {item.name}
                           </span>
                         </div>
-                        <div className="flex items-center gap-3">
-                          <span
-                            className="text-[9px] font-black uppercase tracking-[0.06em] px-1.5 py-0.5 rounded"
-                            style={{ color: statusColor, backgroundColor: `${statusColor}18`, border: `1px solid ${statusColor}25` }}
-                          >
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span className={`text-2xs font-medium px-1.5 py-0.5 rounded border ${statusClass}`}>
                             {item.itemStatus || 'PENDING'}
                           </span>
-                          <span className="text-[10px] font-bold text-ink-secondary w-14 text-right">{formatCurrency(item.subtotal)}</span>
+                          <span className="text-xs font-medium text-ink-secondary w-16 text-right">{formatCurrency(item.subtotal)}</span>
                         </div>
                       </div>
                     );
@@ -187,36 +188,36 @@ export default function MyOrders() {
                 </div>
 
                 {/* Footer */}
-                <div className="flex items-end justify-between pt-3 border-t border-edge">
+                <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 pt-3 border-t border-edge">
                   <div>
-                    <div className="text-[10px] text-ink-muted">
+                    <div className="text-xs text-ink-muted">
                       Subtotal: {formatCurrency(items.reduce((s: number, i: any) => s + (i.subtotal || 0), 0))}
                     </div>
-                    <div className="text-[10px] text-ink-muted">
+                    <div className="text-xs text-ink-muted">
                       Tax: {formatCurrency(items.reduce((s: number, i: any) => s + (i.taxAmount || 0), 0))}
                     </div>
-                    <div className="text-base font-black text-neon-pink mt-1">
+                    <div className="text-lg font-semibold text-brand mt-1">
                       {formatCurrency(totalAmount)}
                     </div>
                   </div>
 
-                  <div className="flex gap-1.5 flex-wrap justify-end">
+                  <div className="flex gap-1.5 flex-wrap sm:justify-end">
                     {readyItems.length > 0 && (
                       <Button
                         size="sm"
                         icon={selectedReadyCount > 0 ? <CheckSquare className="w-3.5 h-3.5" /> : <CheckCircle className="w-3.5 h-3.5" />}
                         onClick={() => handleMarkServed(order.id, readyItems)}
                       >
-                        {selectedReadyCount > 0 ? `Serve ${selectedReadyCount}` : 'Serve All'}
+                        {selectedReadyCount > 0 ? `Serve ${selectedReadyCount}` : 'Serve all'}
                       </Button>
                     )}
 
                     {allItemsServed && !isPaid && order.status !== 'PAYMENT_PENDING' && (
                       <>
                         <Button size="sm" variant="outline" onClick={() => setActiveBillOrder(order)}>Bill</Button>
-                        <Button size="sm" variant="outline" icon={<Banknote className="w-3 h-3" />} onClick={() => handleInitiatePayment(order.id, 'CASH')}>Cash</Button>
-                        <Button size="sm" variant="outline" icon={<CreditCard className="w-3 h-3" />} onClick={() => handleInitiatePayment(order.id, 'CARD')}>Card</Button>
-                        <Button size="sm" variant="outline" icon={<QrCode className="w-3 h-3" />} onClick={() => handleInitiatePayment(order.id, 'UPI')}>UPI</Button>
+                        <Button size="sm" variant="outline" icon={<Banknote className="w-3.5 h-3.5" />} onClick={() => handleInitiatePayment(order.id, 'CASH')}>Cash</Button>
+                        <Button size="sm" variant="outline" icon={<CreditCard className="w-3.5 h-3.5" />} onClick={() => handleInitiatePayment(order.id, 'CARD')}>Card</Button>
+                        <Button size="sm" variant="outline" icon={<QrCode className="w-3.5 h-3.5" />} onClick={() => handleInitiatePayment(order.id, 'UPI')}>UPI</Button>
                       </>
                     )}
 
@@ -226,18 +227,18 @@ export default function MyOrders() {
                         variant="ghost"
                         icon={<MoveRight className="w-3.5 h-3.5" />}
                         onClick={() => setTransferOrder(order)}
-                        className="bg-surface-3 hover:bg-[rgba(255,45,120,0.15)] hover:text-neon-pink"
+                        className="border border-edge"
                       >
                         Transfer
                       </Button>
                     )}
 
                     {!isPaid && order.status === 'PAYMENT_PENDING' && (
-                      <Badge variant="warning" dot>Awaiting Payment</Badge>
+                      <Badge variant="warning" dot>Awaiting payment</Badge>
                     )}
 
                     {isPaid && (
-                      <Badge variant="success" dot>Payment Received</Badge>
+                      <Badge variant="success" dot>Payment received</Badge>
                     )}
                   </div>
                 </div>
