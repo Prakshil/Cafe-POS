@@ -14,6 +14,14 @@ function branchFilterFor(req: Request) {
   return branchScope(req, requested && requested !== 'all' ? requested : null);
 }
 
+/** Local calendar day, so chart buckets match the local midnight boundaries. */
+function localDayKey(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 router.get(
   '/dashboard',
   asyncHandler(async (req: Request, res: Response) => {
@@ -22,40 +30,51 @@ router.get(
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
-    const [todayOrders, todayRevenue, activeSession, recentOrders, topProducts] = await Promise.all([
-      prisma.order.count({ where: { ...branchFilter, createdAt: { gte: today } } }),
-      prisma.payment.aggregate({
-        where: { order: branchFilter, status: 'PAID', createdAt: { gte: today } },
-        _sum: { amount: true },
-      }),
-      prisma.posSession.findFirst({ where: { ...branchFilter, isActive: true } }),
-      prisma.order.findMany({
-        where: branchFilter,
-        take: 20,
-        orderBy: { createdAt: 'desc' },
-        include: { table: { select: { number: true } }, waiter: { select: { name: true } }, items: true },
-      }),
-      prisma.orderItem.groupBy({
-        by: ['name'],
-        where: { order: { ...branchFilter, createdAt: { gte: today } } },
-        _sum: { quantity: true, subtotal: true },
-        orderBy: { _sum: { quantity: 'desc' } },
-        take: 10,
-      }),
-    ]);
+    const chartStart = new Date(today);
+    chartStart.setDate(chartStart.getDate() - 6);
+    const chartEnd = new Date(chartStart);
+    chartEnd.setDate(chartEnd.getDate() + 7);
+
+    const [todayOrders, todayRevenue, activeSession, recentOrders, topProducts, chartPayments] =
+      await Promise.all([
+        prisma.order.count({ where: { ...branchFilter, createdAt: { gte: today } } }),
+        prisma.payment.aggregate({
+          where: { order: branchFilter, status: 'PAID', createdAt: { gte: today } },
+          _sum: { amount: true },
+        }),
+        prisma.posSession.findFirst({ where: { ...branchFilter, isActive: true } }),
+        prisma.order.findMany({
+          where: branchFilter,
+          take: 20,
+          orderBy: { createdAt: 'desc' },
+          include: { table: { select: { number: true } }, waiter: { select: { name: true } }, items: true },
+        }),
+        prisma.orderItem.groupBy({
+          by: ['name'],
+          where: { order: { ...branchFilter, createdAt: { gte: today } } },
+          _sum: { quantity: true, subtotal: true },
+          orderBy: { _sum: { quantity: 'desc' } },
+          take: 10,
+        }),
+        // One query for the whole 7-day window instead of one aggregate per day.
+        prisma.payment.findMany({
+          where: { order: branchFilter, status: 'PAID', createdAt: { gte: chartStart, lt: chartEnd } },
+          select: { amount: true, createdAt: true },
+        }),
+      ]);
+
+    const revenueByDay = new Map<string, number>();
+    for (const payment of chartPayments) {
+      const key = localDayKey(payment.createdAt);
+      revenueByDay.set(key, (revenueByDay.get(key) ?? 0) + payment.amount);
+    }
 
     const days: { date: string; revenue: number }[] = [];
     for (let i = 6; i >= 0; i -= 1) {
-      const d = new Date();
+      const d = new Date(today);
       d.setDate(d.getDate() - i);
-      d.setHours(0, 0, 0, 0);
-      const next = new Date(d);
-      next.setDate(next.getDate() + 1);
-      const rev = await prisma.payment.aggregate({
-        where: { order: branchFilter, status: 'PAID', createdAt: { gte: d, lt: next } },
-        _sum: { amount: true },
-      });
-      days.push({ date: d.toISOString().split('T')[0], revenue: rev._sum.amount || 0 });
+      const key = localDayKey(d);
+      days.push({ date: key, revenue: revenueByDay.get(key) ?? 0 });
     }
 
     const activeTables = await prisma.order.findMany({

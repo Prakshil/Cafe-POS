@@ -180,6 +180,8 @@ model Product {
   variants    Variant[]
   toppings    Topping[]
   orderItems  OrderItem[]
+
+  @@index([isActive, categoryId])
 }
 
 model Variant {

@@ -38,3 +38,6 @@ CREATE INDEX IF NOT EXISTS "OrderItem_productId_idx" ON "OrderItem" ("productId"
 -- Payment: pending/history lists + cashier confirmation lookups
 CREATE INDEX IF NOT EXISTS "Payment_status_createdAt_idx" ON "Payment" ("status", "createdAt");
 CREATE INDEX IF NOT EXISTS "Payment_confirmedById_idx" ON "Payment" ("confirmedById");
+
+-- Product: active menu listing, optionally filtered by category
+CREATE INDEX IF NOT EXISTS "Product_isActive_categoryId_idx" ON "Product" ("isActive", "categoryId");
