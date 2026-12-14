@@ -37,7 +37,7 @@ export default function BillModal({ order, onClose, onPrint }: BillModalProps) {
 
     doc.setFontSize(14);
     doc.setFont('helvetica', 'bold');
-    doc.text('Cafe POS', 40, 10, { align: 'center' });
+    doc.text('Indus Cafe', 40, 10, { align: 'center' });
 
     doc.setFontSize(10);
     doc.setFont('helvetica', 'normal');
@@ -122,7 +122,7 @@ export default function BillModal({ order, onClose, onPrint }: BillModalProps) {
           {/* Printable receipt — intentionally a white paper surface */}
           <div className="p-6 bg-white text-black print:p-0 print:m-0" id="print-bill-section">
             <div className="text-center mb-6">
-              <h2 className="text-xl font-bold uppercase tracking-widest mb-1">Café POS</h2>
+              <h2 className="text-xl font-bold uppercase tracking-widest mb-1">Indus Cafe</h2>
               <p className="text-sm text-gray-600 mb-1">Receipt</p>
               <div className="text-xs text-gray-600">
                 <p>Order #{order.orderNumber}</p>
@@ -177,7 +177,7 @@ export default function BillModal({ order, onClose, onPrint }: BillModalProps) {
 
             <div className="text-center text-xs text-gray-600 mt-6">
               <p>Thank you for visiting!</p>
-              <p className="mt-1">Powered by Café POS</p>
+              <p className="mt-1">Powered by Indus POS</p>
             </div>
           </div>
 

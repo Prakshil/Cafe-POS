@@ -8,6 +8,7 @@ import { PublicHeader } from '../../components/layout/PublicHeader';
 import api from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
 import { formatCurrency } from '../../lib/formatters';
+import { useToastStore } from '../../store/useToastStore';
 import {
   UtensilsCrossed,
   Search,
@@ -53,6 +54,7 @@ export default function SelfOrder() {
   const params = useParams();
   const [query] = useSearchParams();
   const navigate = useNavigate();
+  const addToast = useToastStore((s) => s.addToast);
   const tableIdFromLink = params.tableId || query.get('tableId') || '';
   const trackingOrderId = params.orderId || '';
   const trackingTokenFromUrl = query.get('token') || '';
@@ -83,41 +85,52 @@ export default function SelfOrder() {
   const [customerStatus, setCustomerStatus] = useState<CustomerStatus>('TO_COOK');
   const [estimatedMinutes, setEstimatedMinutes] = useState<number>(0);
   const [trackedTableNumber, setTrackedTableNumber] = useState<number | null>(null);
+  const [trackedPaymentOption, setTrackedPaymentOption] = useState<'PAY_AT_COUNTER' | 'PREPAID_UPI' | null>(null);
 
   const selectedTable = availableTables.find((t) => t.id === tableId) || null;
 
   useEffect(() => {
+    if (trackingOrderId && !trackingTokenFromUrl) {
+      setError('Tracking link is missing a token. Please use the full link you received after placing the order.');
+      return;
+    }
     if (!trackingOrderId || !trackingTokenFromUrl) return;
     setOrderId(trackingOrderId);
     setTrackingToken(trackingTokenFromUrl);
     setTracking(true);
   }, [trackingOrderId, trackingTokenFromUrl]);
 
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const { data } = await api.get<BootstrapResponse>('/self-order/bootstrap', {
-          params: tableIdFromLink ? { tableId: tableIdFromLink } : undefined,
-        });
+  const loadBootstrap = async () => {
+    setLoading(true);
+    try {
+      const { data } = await api.get<BootstrapResponse>('/self-order/bootstrap', {
+        params: tableIdFromLink ? { tableId: tableIdFromLink } : undefined,
+      });
 
-        setCategories(data.categories);
-        setProducts(data.products);
-        setAvailableTables(data.availableTables);
-        setSelectedCategory(data.categories[0]?.id || null);
-        setUpiEnabled(Boolean(data.paymentConfig?.upiEnabled && data.paymentConfig?.upiId));
-        setDemoOnlineEnabled(Boolean(data.demoPaymentsEnabled));
+      setCategories(data.categories);
+      setProducts(data.products);
+      setAvailableTables(data.availableTables);
+      setSelectedCategory(null); // show all products by default
+      setImgErrors(new Set());
+      setUpiEnabled(Boolean(data.paymentConfig?.upiEnabled && data.paymentConfig?.upiId));
+      setDemoOnlineEnabled(Boolean(data.demoPaymentsEnabled));
 
-        if (data.requestedTable && !data.requestedTable.occupied) {
-          setTableId(data.requestedTable.id);
-        }
-      } catch (e: unknown) {
-        setError(getErrorMessage(e, 'Unable to load self-order page'));
-      } finally {
-        setLoading(false);
+      if (data.requestedTable && !data.requestedTable.occupied) {
+        setTableId(data.requestedTable.id);
+      } else if (data.requestedTable?.occupied) {
+        setTableId('');
       }
-    };
+      setError((prev) => (prev.startsWith('Tracking link is missing') ? prev : ''));
+    } catch (e: unknown) {
+      setError(getErrorMessage(e, 'Unable to load self-order page'));
+    } finally {
+      setLoading(false);
+    }
+  };
 
-    load();
+  useEffect(() => {
+    loadBootstrap();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tableIdFromLink]);
 
   useEffect(() => {
@@ -132,8 +145,17 @@ export default function SelfOrder() {
         setEstimatedMinutes(data.estimatedMinutes || 0);
         setTrackedTableNumber(data.table?.number ?? null);
         if (data.orderNumber) setOrderNumber(data.orderNumber);
-      } catch {
-        // Ignore transient polling errors
+        // Infer pay mode from server truth when available.
+        if (data.payment?.method === 'UPI' || data.payment?.method === 'CARD') {
+          setTrackedPaymentOption('PREPAID_UPI');
+        } else if (data.payment === null) {
+          setTrackedPaymentOption('PAY_AT_COUNTER');
+        }
+      } catch (e: unknown) {
+        const msg = getErrorMessage(e, '');
+        if (msg.toLowerCase().includes('token') || msg.toLowerCase().includes('expired') || msg.toLowerCase().includes('unauthorized')) {
+          setError(msg);
+        }
       }
     };
 
@@ -197,18 +219,21 @@ export default function SelfOrder() {
       setOrderNumber(data.orderNumber);
       setTrackingToken(data.trackingToken);
       setEstimatedMinutes(data.estimatedMinutes || 0);
+      setTrackedPaymentOption(paymentOption);
 
       if (paymentOption === 'PREPAID_UPI') {
-        // Prepaid orders go straight to the online payment sheet.
+        addToast('success', `Order ${data.orderNumber} placed. Continue to payment.`);
         navigate(`/self-order/payment/${data.orderId}?token=${encodeURIComponent(data.trackingToken)}`);
       } else {
-        // Pay-at-counter orders skip payment and show live tracking.
+        addToast('success', `Order ${data.orderNumber} placed successfully.`);
         setCustomerStatus('TO_COOK');
         setTracking(true);
         navigate(`/self-order/track/${data.orderId}?token=${encodeURIComponent(data.trackingToken)}`);
       }
     } catch (e: unknown) {
-      setError(getErrorMessage(e, 'Failed to place order'));
+      const msg = getErrorMessage(e, 'Failed to place order');
+      setError(msg);
+      addToast('error', msg);
     } finally {
       setSubmitting(false);
     }
@@ -223,8 +248,10 @@ export default function SelfOrder() {
     setCustomerStatus('TO_COOK');
     setEstimatedMinutes(0);
     setTrackedTableNumber(null);
+    setTrackedPaymentOption(null);
     setError('');
     navigate('/self-order');
+    loadBootstrap();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -302,7 +329,7 @@ export default function SelfOrder() {
                 </span>
               </div>
 
-              {paymentOption === 'PAY_AT_COUNTER' && (
+              {(trackedPaymentOption ?? paymentOption) === 'PAY_AT_COUNTER' && (
                 <div className="mt-3 flex items-start gap-2 rounded-xl border border-warning/25 bg-warning-pale px-4 py-3 text-xs text-warning">
                   <Banknote className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <p>Please pay at the counter. Show your order number when you do.</p>
@@ -319,6 +346,12 @@ export default function SelfOrder() {
               </Button>
             </div>
           </div>
+
+          {error && (
+            <div className="mt-4 rounded-xl border border-danger/20 bg-danger-pale px-4 py-3 text-sm text-danger" role="alert">
+              {error}
+            </div>
+          )}
 
           <p className="mt-5 text-center text-xs text-ink-muted">
             Keep this page open — the status updates automatically as the kitchen works.
@@ -514,7 +547,7 @@ export default function SelfOrder() {
                             onError={() => setImgErrors((prev) => new Set(prev).add(p.id))}
                           />
                         ) : (
-                          <div className="grid h-full w-full place-items-center bg-dot-grid text-ink-disabled" role="img" aria-label={`${p.name} — image unavailable`}>
+                          <div className="grid h-full w-full place-items-center dot-grid text-ink-disabled" role="img" aria-label={`${p.name} — image unavailable`}>
                             <UtensilsCrossed className="h-9 w-9" aria-hidden="true" />
                           </div>
                         )}
@@ -529,6 +562,9 @@ export default function SelfOrder() {
                           <h3 className="line-clamp-2 text-sm font-semibold leading-tight text-ink-primary">{p.name}</h3>
                           <span className="shrink-0 text-sm font-semibold tabular-nums text-brand">{formatCurrency(p.price)}</span>
                         </div>
+                        <p className="mt-1 text-2xs font-medium uppercase tracking-wide text-brand">
+                          {categories.find((c) => c.id === p.categoryId)?.name || 'Menu'}
+                        </p>
                         <p className="mt-1 line-clamp-2 min-h-[2.25em] text-xs leading-relaxed text-ink-muted">
                           {p.description || 'Freshly prepared in our kitchen.'}
                         </p>

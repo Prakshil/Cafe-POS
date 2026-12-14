@@ -54,8 +54,8 @@ export default function OrderPage() {
   }, [search]);
 
   const fetchCategories = useCallback(async () => {
-    try { const cRes = await api.get<Category[]>('/categories'); setCategories(cRes.data); } catch { /* non-blocking */ }
-  }, []);
+    try { const cRes = await api.get<Category[]>('/categories'); setCategories(cRes.data); } catch (err) { addToast('error', getErrorMessage(err, 'Failed to load categories')); }
+  }, [addToast]);
 
   const fetchProducts = useCallback(async () => {
     try {
@@ -66,14 +66,18 @@ export default function OrderPage() {
       const pRes = await api.get<ProductListResponse>('/products', {
         params: { active: true, withFallbackImages: true, page, limit: 20, categoryId: selectedCat || undefined, search: searchDebounce || undefined },
       });
-      if (page === 1) setProducts(pRes.data.data);
-      else setProducts((prev) => [...prev, ...pRes.data.data]);
+      if (page === 1) {
+        setProducts(pRes.data.data);
+        setImgErrors(new Set());
+      } else {
+        setProducts((prev) => [...prev, ...pRes.data.data]);
+      }
       setTotalPages(pRes.data.pagination?.totalPages || 1);
-    } catch { /* handled by empty state */ } finally {
+    } catch (err) { addToast('error', getErrorMessage(err, 'Failed to load products')); } finally {
       hasLoadedRef.current = true;
       setLoading(false); setIsFetching(false); setIsFetchingMore(false);
     }
-  }, [page, selectedCat, searchDebounce]);
+  }, [page, selectedCat, searchDebounce, addToast]);
 
   useEffect(() => { fetchCategories(); }, [fetchCategories]);
   useEffect(() => { fetchProducts(); }, [fetchProducts]);
@@ -97,6 +101,10 @@ export default function OrderPage() {
 
   const handleSend = async () => {
     if (!cart.length) return;
+    if (!tableId) {
+      addToast('error', 'No table selected. Open a table from the floor view first.');
+      return;
+    }
     setSending(true);
     try {
       const { data } = await api.post('/orders', { tableId, items: cart });

@@ -45,19 +45,31 @@ export default function Products() {
   }, [search]);
 
   const fetchCategories = useCallback(async () => {
-    try { const cRes = await api.get<Category[]>('/categories'); setCategories(cRes.data); } catch (err) { console.error(err); }
-  }, []);
+    try {
+      const cRes = await api.get<Category[]>('/categories');
+      setCategories(cRes.data);
+    } catch (err) {
+      console.error(err);
+      addToast('error', getErrorMessage(err, 'Failed to load categories'));
+    }
+  }, [addToast]);
 
   const fetchProducts = useCallback(async () => {
     try {
       setIsFetching(true);
       const pRes = await api.get<{ data: Product[]; pagination?: { totalPages?: number } }>('/products', {
-        params: { page, limit: 15, categoryId: selectedCat || undefined, search: searchDebounce, withFallbackImages: true },
+        params: { page, limit: 15, categoryId: selectedCat || undefined, search: searchDebounce },
       });
       setProducts(pRes.data.data);
       setTotalPages(pRes.data.pagination?.totalPages || 1);
-    } catch (err) { console.error(err); } finally { setIsFetching(false); setLoading(false); }
-  }, [page, selectedCat, searchDebounce]);
+      setImgErrors(new Set());
+    } catch (err) {
+      console.error(err);
+      addToast('error', getErrorMessage(err, 'Failed to load products'));
+    } finally {
+      setIsFetching(false); setLoading(false);
+    }
+  }, [page, selectedCat, searchDebounce, addToast]);
 
   const fetchData = useCallback(async () => { await fetchCategories(); await fetchProducts(); }, [fetchCategories, fetchProducts]);
   useEffect(() => { fetchCategories(); }, [fetchCategories]);
@@ -75,12 +87,17 @@ export default function Products() {
   };
 
   const handleSaveProduct = async () => {
-    if (!productForm.name || !productForm.price) return; setFormLoading(true);
+    const categoryId = productForm.categoryId || selectedCat;
+    if (!productForm.name || !productForm.price || !categoryId) {
+      addToast('error', 'Name, price, and category are required');
+      return;
+    }
+    setFormLoading(true);
     try {
       const payload = {
         ...productForm,
         price: parseFloat(productForm.price),
-        categoryId: productForm.categoryId || selectedCat,
+        categoryId,
         taxPercent: parseFloat(productForm.taxPercent),
         imageUrl: productForm.imageUrl.trim() || null,
       };
