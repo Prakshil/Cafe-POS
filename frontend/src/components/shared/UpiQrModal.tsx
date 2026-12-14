@@ -1,16 +1,20 @@
-import { useEffect } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { X, CheckCircle2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
+import { Button } from '../ui/Button';
 import { formatCurrency } from '../../lib/formatters';
 
 interface UpiQrModalProps {
   upiData: string | null;
   amount: number;
   onClose: () => void;
+  /** When provided, shows a demo "mark as paid" action (no real PSP). */
+  onConfirmDemo?: () => Promise<void> | void;
 }
 
-export default function UpiQrModal({ upiData, amount, onClose }: UpiQrModalProps) {
+export default function UpiQrModal({ upiData, amount, onClose, onConfirmDemo }: UpiQrModalProps) {
+  const [confirming, setConfirming] = useState(false);
   useEffect(() => {
     if (!upiData) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -77,6 +81,27 @@ export default function UpiQrModal({ upiData, amount, onClose }: UpiQrModalProps
             <p className="mt-6 text-sm text-ink-secondary max-w-xs mx-auto leading-relaxed">
               Scan this QR code with PhonePe, GPay, Paytm, or any UPI app to complete your payment.
             </p>
+
+            {onConfirmDemo && (
+              <div className="mt-5 w-full">
+                <p className="text-xs text-ink-muted mb-2">No real UPI app? Use demo confirmation.</p>
+                <Button
+                  className="w-full"
+                  icon={<CheckCircle2 className="w-4 h-4" />}
+                  loading={confirming}
+                  onClick={async () => {
+                    try {
+                      setConfirming(true);
+                      await onConfirmDemo();
+                    } finally {
+                      setConfirming(false);
+                    }
+                  }}
+                >
+                  Simulate UPI payment (demo)
+                </Button>
+              </div>
+            )}
           </div>
         </motion.div>
       </div>

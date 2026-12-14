@@ -86,7 +86,7 @@ router.get(
 // PATCH /api/payments/:id/confirm — Confirm a pending payment.
 router.patch(
   '/:id/confirm',
-  authorize('CASHIER', 'ADMIN'),
+  authorize('CASHIER', 'ADMIN', 'WAITER'),
   asyncHandler(async (req: Request, res: Response) => {
     const paymentId = param(req.params.id);
     const payment = await prisma.payment.findUnique({

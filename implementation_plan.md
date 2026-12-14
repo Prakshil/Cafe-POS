@@ -244,7 +244,7 @@ See `.env.example` for the full list. The important groups are:
 - `DEMO_PAYMENTS_ENABLED` — explicit demo checkout switch (off in production
   unless set to `true`).
 - `RAZORPAY_*` — optional real webhook verification.
-- `PEXELS_API_KEY`, `UPLOAD_DIR`, `MAX_FILE_SIZE` — product images.
+- `UNSPLASH_ACCESS_KEY`, `UPLOAD_DIR`, `MAX_FILE_SIZE` - product images (Unsplash fallback for missing `imageUrl`).
 
 ## Demo accounts
 

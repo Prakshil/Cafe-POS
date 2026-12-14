@@ -35,6 +35,7 @@ type BootstrapResponse = {
   availableTables: AvailableTable[];
   requestedTable: { id: string; number: number; occupied: boolean } | null;
   paymentConfig: { upiEnabled: boolean; upiId?: string | null; upiName?: string | null };
+  demoPaymentsEnabled?: boolean;
 };
 
 type CartItem = { productId: string; name: string; unitPrice: number; quantity: number };
@@ -66,6 +67,7 @@ export default function SelfOrder() {
   const [availableTables, setAvailableTables] = useState<AvailableTable[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [upiEnabled, setUpiEnabled] = useState(false);
+  const [demoOnlineEnabled, setDemoOnlineEnabled] = useState(false);
   const [imgErrors, setImgErrors] = useState<Set<string>>(new Set());
 
   const [name, setName] = useState('');
@@ -103,6 +105,7 @@ export default function SelfOrder() {
         setAvailableTables(data.availableTables);
         setSelectedCategory(data.categories[0]?.id || null);
         setUpiEnabled(Boolean(data.paymentConfig?.upiEnabled && data.paymentConfig?.upiId));
+        setDemoOnlineEnabled(Boolean(data.demoPaymentsEnabled));
 
         if (data.requestedTable && !data.requestedTable.occupied) {
           setTableId(data.requestedTable.id);
@@ -421,7 +424,7 @@ export default function SelfOrder() {
                     </span>
                   </label>
 
-                  {upiEnabled && (
+                  {(upiEnabled || demoOnlineEnabled) && (
                     <label className="relative flex cursor-pointer items-center gap-3 rounded-lg border border-edge bg-surface-2 px-3.5 py-3 transition-colors hover:border-surface-4 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand/40 has-[:checked]:border-brand has-[:checked]:bg-brand-pale">
                       <input
                         type="radio"
@@ -433,8 +436,8 @@ export default function SelfOrder() {
                       />
                       <Smartphone className="h-5 w-5 shrink-0 text-brand" aria-hidden="true" />
                       <span className="min-w-0">
-                        <span className="block text-sm font-medium text-ink-primary">Pay now · UPI</span>
-                        <span className="block text-xs text-ink-muted">Confirm instantly online</span>
+                        <span className="block text-sm font-medium text-ink-primary">{upiEnabled ? 'Pay now — UPI' : 'Pay now (demo online)'}</span>
+                        <span className="block text-xs text-ink-muted">{upiEnabled ? 'Confirm instantly online' : 'Demo UPI/card payment flow (no real charge)'}</span>
                       </span>
                     </label>
                   )}
@@ -653,3 +656,4 @@ export default function SelfOrder() {
     </div>
   );
 }
+

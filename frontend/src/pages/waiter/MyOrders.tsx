@@ -85,6 +85,14 @@ export default function MyOrders() {
         setActiveUpiPayment(data);
       } else if (method === 'CASH') {
         addToast('success', 'Cash payment pending. Hand to cashier.');
+      } else if (method === 'CARD') {
+        // Demo-friendly: try to confirm immediately (works when demo payments are enabled).
+        try {
+          await api.patch(`/payments/${data.id}/confirm`);
+          addToast('success', 'Card payment confirmed (demo)');
+        } catch {
+          addToast('success', 'Card payment initiated. Awaiting cashier confirmation.');
+        }
       } else {
         addToast('success', `${method} payment initiated`);
       }
@@ -251,7 +259,21 @@ export default function MyOrders() {
 
       <BillModal order={activeBillOrder} onClose={() => setActiveBillOrder(null)} />
       {activeUpiPayment && (
-        <UpiQrModal upiData={activeUpiPayment.upiQrData} amount={activeUpiPayment.amount} onClose={() => setActiveUpiPayment(null)} />
+        <UpiQrModal
+          upiData={activeUpiPayment.upiQrData}
+          amount={activeUpiPayment.amount}
+          onClose={() => setActiveUpiPayment(null)}
+          onConfirmDemo={async () => {
+            try {
+              await api.patch(`/payments/${activeUpiPayment.id}/confirm`);
+              addToast('success', 'UPI payment confirmed (demo)');
+              setActiveUpiPayment(null);
+              queryClient.invalidateQueries({ queryKey: ['orders'] });
+            } catch (err: unknown) {
+              addToast('error', getErrorMessage(err, 'Demo confirmation failed'));
+            }
+          }}
+        />
       )}
 
       {transferOrder && (

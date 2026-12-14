@@ -161,7 +161,12 @@ function buildUpiString(upiId: string, upiName: string, total: number, orderNumb
 
 /** Verify the tracking token in the query string and load the matching order. */
 async function authorizeTrackedOrder(req: Request, orderId: string) {
-  const token = typeof req.query.token === 'string' ? req.query.token : undefined;
+  const token =
+    typeof req.query.token === 'string'
+      ? req.query.token
+      : typeof req.body?.token === 'string'
+        ? req.body.token
+        : undefined;
   if (!token) throw unauthorized('Tracking token is required', 'TOKEN_REQUIRED');
 
   let payload: { orderId: string; phone: string };
@@ -269,6 +274,7 @@ router.get(
         upiId: null,
         upiName: null,
       },
+      demoPaymentsEnabled: demoPaymentsEnabled(),
       requestedTable: requestedTable
         ? {
             id: requestedTable.id,
@@ -328,7 +334,7 @@ router.post(
     const pricing = await priceOrderItems(req.body.items);
 
     const config = await getPaymentConfig();
-    if (payMode === 'PREPAID_UPI' && (!config?.upiEnabled || !config.upiId)) {
+    if (payMode === 'PREPAID_UPI' && !demoPaymentsEnabled() && (!config?.upiEnabled || !config.upiId)) {
       throw badRequest('Online UPI payment is not available. Please pay at the counter.', 'UPI_DISABLED');
     }
 
@@ -383,12 +389,11 @@ router.post(
         // Only prepaid orders get a payment intent up front. Pay-at-counter
         // orders are billed later by a cashier.
         if (payMode === 'PREPAID_UPI') {
-          const upiQrData = buildUpiString(
-            config!.upiId!,
-            config?.upiName ?? 'Café POS',
-            pricing.total,
-            order.orderNumber,
-          );
+          const realUpiId = config?.upiId?.trim();
+          const upiName = config?.upiName?.trim() || 'Cafe POS';
+          const upiQrData = realUpiId
+            ? buildUpiString(realUpiId, upiName, pricing.total, order.orderNumber)
+            : `DEMO_UPI_PAYMENT|order=${order.orderNumber}|amount=${pricing.total}`;
           await tx.payment.create({
             data: {
               orderId: order.id,
@@ -483,7 +488,7 @@ router.get(
 
     if (!payment) {
       const config = await getPaymentConfig();
-      if (!config?.upiEnabled || !config.upiId) {
+      if (!demoPaymentsEnabled() && (!config?.upiEnabled || !config.upiId)) {
         throw badRequest('Online UPI payment is not available. Please pay at the counter.', 'UPI_DISABLED');
       }
       payment = await prisma.payment.create({
@@ -493,12 +498,14 @@ router.get(
           status: 'PENDING',
           amount: total,
           taxTotal,
-          upiQrData: buildUpiString(
-            config.upiId,
-            config.upiName ?? 'Café POS',
-            total,
-            order.orderNumber,
-          ),
+          upiQrData: config?.upiId
+            ? buildUpiString(
+                config.upiId,
+                config.upiName ?? 'Cafe POS',
+                total,
+                order.orderNumber,
+              )
+            : `DEMO_UPI_PAYMENT|order=${order.orderNumber}|amount=${total}`,
         },
       });
     }
@@ -631,3 +638,5 @@ router.post(
 );
 
 export default router;
+
+

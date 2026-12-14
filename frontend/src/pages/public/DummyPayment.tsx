@@ -242,7 +242,7 @@ export default function DummyPayment() {
               </Button>
               <p className="mt-2 flex items-center justify-center gap-1.5 text-2xs text-ink-muted">
                 <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                Encrypted demo checkout · UPI
+                Encrypted demo checkout · {intent.paymentLabel || methodMeta[intent.paymentMethod]?.label || 'Online'}
               </p>
             </div>
           )}

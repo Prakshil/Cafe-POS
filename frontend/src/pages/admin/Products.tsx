@@ -52,7 +52,7 @@ export default function Products() {
     try {
       setIsFetching(true);
       const pRes = await api.get<{ data: Product[]; pagination?: { totalPages?: number } }>('/products', {
-        params: { page, limit: 15, categoryId: selectedCat || undefined, search: searchDebounce },
+        params: { page, limit: 15, categoryId: selectedCat || undefined, search: searchDebounce, withFallbackImages: true },
       });
       setProducts(pRes.data.data);
       setTotalPages(pRes.data.pagination?.totalPages || 1);
@@ -369,7 +369,7 @@ export default function Products() {
             value={productForm.imageUrl}
             onChange={(e) => setProductForm(f => ({ ...f, imageUrl: e.target.value }))}
           />
-          <p className="text-xs text-ink-muted -mt-2">Leave blank to use the automatic Pexels fallback on waiter and self-order menus.</p>
+          <p className="text-xs text-ink-muted -mt-2">Leave blank to use the automatic Unsplash fallback on waiter and self-order menus.</p>
           <div className="flex gap-3 pt-2">
             <Button variant="ghost" onClick={() => setShowAddProduct(false)} className="flex-1 border border-edge">Cancel</Button>
             <Button onClick={handleSaveProduct} loading={formLoading} className="flex-1">{productForm.id ? 'Save changes' : 'Create product'}</Button>

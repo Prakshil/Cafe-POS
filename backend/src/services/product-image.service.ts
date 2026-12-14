@@ -1,11 +1,11 @@
 /** A successful lookup is stable for a long time. */
-const PEXELS_POSITIVE_TTL_MS = 6 * 60 * 60 * 1000;
+const UNSPLASH_POSITIVE_TTL_MS = 6 * 60 * 60 * 1000;
 /** A miss is retried sooner (the query may just be unusual) but not on every load. */
-const PEXELS_NEGATIVE_TTL_MS = 5 * 60 * 1000;
-/** A hung Pexels call must not hold a product request open indefinitely. */
-const PEXELS_TIMEOUT_MS = 4000;
+const UNSPLASH_NEGATIVE_TTL_MS = 5 * 60 * 1000;
+/** A hung Unsplash call must not hold a product request open indefinitely. */
+const UNSPLASH_TIMEOUT_MS = 4000;
 /** Cap concurrent outbound calls so one product page cannot fan out unbounded. */
-const MAX_CONCURRENT_PEXELS = 4;
+const MAX_CONCURRENT_UNSPLASH = 4;
 
 interface CacheEntry {
   url: string | null;
@@ -19,7 +19,7 @@ const waiters: Array<() => void> = [];
 
 /** Take a concurrency slot, waiting for one if all are busy. */
 async function acquireSlot(): Promise<void> {
-  if (activeRequests < MAX_CONCURRENT_PEXELS) {
+  if (activeRequests < MAX_CONCURRENT_UNSPLASH) {
     activeRequests += 1;
     return;
   }
@@ -53,13 +53,13 @@ function readCache(key: string): CacheEntry | null {
 function writeCache(key: string, url: string | null): void {
   productImageCache.set(key, {
     url,
-    expiresAt: Date.now() + (url ? PEXELS_POSITIVE_TTL_MS : PEXELS_NEGATIVE_TTL_MS),
+    expiresAt: Date.now() + (url ? UNSPLASH_POSITIVE_TTL_MS : UNSPLASH_NEGATIVE_TTL_MS),
   });
 }
 
 async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PEXELS_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), UNSPLASH_TIMEOUT_MS);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
   } finally {
@@ -67,15 +67,15 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
   }
 }
 
-async function fetchPexelsImage(productName: string): Promise<string | null> {
+async function fetchUnsplashImage(productName: string): Promise<string | null> {
   const key = productName.trim().toLowerCase();
   if (!key) return null;
 
   const cached = readCache(key);
   if (cached) return cached.url;
 
-  const pexelsApiKey = (process.env.PEXELS_API_KEY || process.env.VITE_PEXELS_API_KEY || '').trim();
-  if (!pexelsApiKey) {
+  const unsplashAccessKey = (process.env.UNSPLASH_ACCESS_KEY || process.env.UNSPLASH_KEY || '').trim();
+  if (!unsplashAccessKey) {
     return null;
   }
 
@@ -85,10 +85,15 @@ async function fetchPexelsImage(productName: string): Promise<string | null> {
     const rechecked = readCache(key);
     if (rechecked) return rechecked.url;
 
-    const query = encodeURIComponent(`${productName} food`);
+    const query = encodeURIComponent(`${productName} food drink`);
     const response = await fetchWithTimeout(
-      `https://api.pexels.com/v1/search?query=${query}&per_page=1`,
-      { headers: { Authorization: pexelsApiKey } },
+      `https://api.unsplash.com/search/photos?query=${query}&per_page=1&orientation=landscape&content_filter=high`,
+      {
+        headers: {
+          Authorization: `Client-ID ${unsplashAccessKey}`,
+          'Accept-Version': 'v1',
+        },
+      },
     );
 
     if (!response.ok) {
@@ -97,10 +102,10 @@ async function fetchPexelsImage(productName: string): Promise<string | null> {
     }
 
     const data = (await response.json()) as {
-      photos?: Array<{ src?: { medium?: string } }>;
+      results?: Array<{ urls?: { small?: string; regular?: string; thumb?: string } }>;
     };
 
-    const imageUrl = data.photos?.[0]?.src?.medium || null;
+    const imageUrl = data.results?.[0]?.urls?.small || data.results?.[0]?.urls?.regular || null;
     writeCache(key, imageUrl);
     return imageUrl;
   } catch {
@@ -125,7 +130,7 @@ export async function withFallbackProductImages<T extends ProductWithImage>(prod
     products.map(async (product) => {
       if (product.imageUrl) return product;
 
-      const fallbackImage = await fetchPexelsImage(product.name);
+      const fallbackImage = await fetchUnsplashImage(product.name);
       return {
         ...product,
         imageUrl: fallbackImage,

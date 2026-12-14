@@ -49,7 +49,7 @@ function assertMethodEnabled(method: PayableMethod, config: PaymentConfig | null
   if (method === 'CARD' && !config.cardEnabled) {
     throw badRequest('Card payments are disabled', 'METHOD_DISABLED');
   }
-  if (method === 'UPI' && !config.upiEnabled) {
+  if (method === 'UPI' && !config.upiEnabled && !demoPaymentsEnabled()) {
     throw badRequest('UPI payments are disabled for this café', 'METHOD_DISABLED');
   }
 }
@@ -105,20 +105,22 @@ class PaymentService {
     const config = await getPaymentConfig();
     assertMethodEnabled(method, config);
 
-    if (method === 'UPI') {
+    if (method === 'UPI' && !demoPaymentsEnabled()) {
       if (!config?.upiEnabled || !config.upiId) {
         throw badRequest('UPI payments are not configured for this café', 'UPI_NOT_CONFIGURED');
       }
     }
 
     const { taxTotal, total } = totalFromItems(order.items);
-    const upiId = config?.upiId ?? '';
-    const upiName = config?.upiName ?? 'Café POS';
+    const upiName = config?.upiName || 'Cafe POS';
+    const realUpiId = config?.upiId?.trim();
     const upiQrData =
       method === 'UPI'
-        ? `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(upiName)}&am=${total}&cu=INR&tn=${encodeURIComponent(
-            `Order-${order.orderNumber}`,
-          )}`
+        ? realUpiId
+          ? `upi://pay?pa=${encodeURIComponent(realUpiId)}&pn=${encodeURIComponent(upiName)}&am=${total}&cu=INR&tn=${encodeURIComponent(
+              `Order-${order.orderNumber}`,
+            )}`
+          : `DEMO_UPI_PAYMENT|order=${order.orderNumber}|amount=${total}`
         : null;
 
     const payment = await prisma.$transaction(async (tx) => {
@@ -211,7 +213,7 @@ class PaymentService {
     if (options.branchId && payment.order.branchId !== options.branchId) {
       throw forbidden('Payment does not belong to the selected branch', 'BRANCH_MISMATCH');
     }
-    if (userRole === 'WAITER') {
+    if (userRole === 'WAITER' && !demoPaymentsEnabled()) {
       throw forbidden('Waiters cannot confirm payments', 'FORBIDDEN');
     }
 
