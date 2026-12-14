@@ -36,6 +36,8 @@ npm install
 # 2. Configure environment
 cp .env.example .env
 # Edit .env: DATABASE_URL, DIRECT_URL, JWT secrets
+# Prisma CLI runs from backend/, so keep a copy there too:
+cp .env backend/.env
 
 # 3. Sync schema and seed data
 cd backend
