@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
 import { PageLoader } from '../../components/ui/Spinner';
+import { ConfirmModal } from '../../components/ui/ConfirmModal';
 import { useToastStore } from '../../store/useToastStore';
 import { Play, Square, Clock, Zap } from 'lucide-react';
 import { formatDateTime, formatCurrency } from '../../lib/formatters';
@@ -15,6 +16,7 @@ export default function Session() {
   const [history, setHistory] = useState<PosSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
   const addToast = useToastStore((s) => s.addToast);
   const selectedBranchId = useBranchStore((s) => s.selectedBranchId);
 
@@ -26,8 +28,10 @@ export default function Session() {
         api.get<PosSession[]>(`/session/history?branchId=${selectedBranchId}`)
       ]);
       setActiveSession(active.data); setHistory(hist.data);
-    } catch { /* keep last */ } finally { setLoading(false); }
-  }, [selectedBranchId]);
+    } catch (err: unknown) {
+      addToast('error', getErrorMessage(err, 'Failed to load session data'));
+    } finally { setLoading(false); }
+  }, [selectedBranchId, addToast]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
@@ -40,7 +44,7 @@ export default function Session() {
 
   const handleClose = async () => {
     if (!selectedBranchId) return;
-    if (!confirm('Close the current session? Staff will be blocked from creating new orders.')) return;
+    setConfirmClose(false);
     setActionLoading(true);
     try { await api.post('/session/close', { branchId: selectedBranchId }); addToast('info', 'Session is closing…'); fetchData(); }
     catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed')); } finally { setActionLoading(false); }
@@ -77,7 +81,7 @@ export default function Session() {
                 </p>
               </div>
             </div>
-            <Button variant="danger" icon={<Square className="w-4 h-4" />} loading={actionLoading} onClick={handleClose} className="w-fit">
+            <Button variant="danger" icon={<Square className="w-4 h-4" />} loading={actionLoading} onClick={() => setConfirmClose(true)} className="w-fit">
               Close session
             </Button>
           </div>
@@ -129,6 +133,16 @@ export default function Session() {
           </div>
         </section>
       )}
+
+      <ConfirmModal
+        isOpen={confirmClose}
+        onClose={() => setConfirmClose(false)}
+        onConfirm={handleClose}
+        loading={actionLoading}
+        title="Close session?"
+        message="Staff will be blocked from creating new orders until a session is opened again."
+        confirmLabel="Close session"
+      />
     </div>
   );
 }

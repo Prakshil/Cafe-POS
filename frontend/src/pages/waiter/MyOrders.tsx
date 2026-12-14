@@ -81,8 +81,13 @@ export default function MyOrders() {
   const handleInitiatePayment = async (orderId: string, method: string) => {
     try {
       const { data } = await api.post('/payments', { orderId, method });
-      if (method === 'UPI' && data.upiQrData) {
-        setActiveUpiPayment(data);
+      if (method === 'UPI') {
+        if (data.upiQrData) {
+          setActiveUpiPayment(data);
+        } else {
+          // UPI may be disabled/misconfigured; don't mislead the user.
+          addToast('error', 'UPI QR is unavailable. Use demo/card/cash instead.');
+        }
       } else if (method === 'CASH') {
         addToast('success', 'Cash payment pending. Hand to cashier.');
       } else if (method === 'CARD') {
@@ -97,6 +102,7 @@ export default function MyOrders() {
         addToast('success', `${method} payment initiated`);
       }
       queryClient.invalidateQueries({ queryKey: ['orders'] });
+      queryClient.invalidateQueries({ queryKey: ['floors'] });
     } catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed to process payment')); }
   };
 
@@ -269,6 +275,7 @@ export default function MyOrders() {
               addToast('success', 'UPI payment confirmed (demo)');
               setActiveUpiPayment(null);
               queryClient.invalidateQueries({ queryKey: ['orders'] });
+              queryClient.invalidateQueries({ queryKey: ['floors'] });
             } catch (err: unknown) {
               addToast('error', getErrorMessage(err, 'Demo confirmation failed'));
             }

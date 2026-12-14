@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
@@ -20,17 +20,23 @@ export default function KitchenQueue() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
   const [, setTick] = useState(0);
+  const loadErrorShown = useRef(false);
   const addToast = useToastStore((s) => s.addToast);
 
   const fetchOrders = useCallback(async (): Promise<Order[] | null> => {
     try {
       // Only the states the kitchen renders — avoids streaming paid/cancelled history.
       const { data } = await api.get<Order[]>('/orders?status=PENDING,COOKING,READY,CREATED,SENT');
+      loadErrorShown.current = false;
       return data;
-    } catch {
+    } catch (err: unknown) {
+      if (!loadErrorShown.current) {
+        loadErrorShown.current = true;
+        addToast('error', getErrorMessage(err, 'Failed to load kitchen queue'));
+      }
       return null; // keep last known queue
     }
-  }, []);
+  }, [addToast]);
 
   const refreshOrders = useCallback(async () => {
     const data = await fetchOrders();

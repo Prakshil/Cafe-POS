@@ -13,6 +13,7 @@ import { getErrorMessage } from '../../lib/errors';
 import { useSSE } from '../../hooks/useSSE';
 import { useToastStore } from '../../store/useToastStore';
 import { Modal } from '../ui/Modal';
+import { ConfirmModal } from '../ui/ConfirmModal';
 import { Input } from '../ui/Input';
 import { Button } from '../ui/Button';
 
@@ -39,6 +40,8 @@ export default function AdminLayout() {
   const [editingBranch, setEditingBranch] = useState<Branch | null>(null);
   const [newBranchName, setNewBranchName] = useState('');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [branchToDelete, setBranchToDelete] = useState<{ id: string; name: string } | null>(null);
+  const [deletingBranch, setDeletingBranch] = useState(false);
 
   const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -52,15 +55,15 @@ export default function AdminLayout() {
         if (!useBranchStore.getState().selectedBranchId && data.length > 0) {
           setSelectedBranchId(data[0].id);
         }
-      } catch (err) {
-        console.error(err);
+      } catch (err: unknown) {
+        addToast('error', getErrorMessage(err, 'Failed to load branches'));
       }
     };
     fetchBranches();
     return () => {
       active = false;
     };
-  }, [setAvailableBranches, setSelectedBranchId]);
+  }, [setAvailableBranches, setSelectedBranchId, addToast]);
 
   useSSE({
     onPaymentConfirmed: (payload) => {
@@ -77,6 +80,7 @@ export default function AdminLayout() {
         const { data } = await api.get(`/session/active?branchId=${selectedBranchId}`);
         setActiveSession(!!data);
       } catch {
+        // A transient failure here should not spam the user; the dashboard shows session state too.
         setActiveSession(false);
       }
     };
@@ -110,9 +114,8 @@ export default function AdminLayout() {
       setEditingBranch(null);
       setNewBranchName('');
       setIsBranchDropdownOpen(false);
-    } catch (err) {
-      console.error(err);
-      addToast('error', 'Failed to rename branch');
+    } catch (err: unknown) {
+      addToast('error', getErrorMessage(err, 'Failed to rename branch'));
     }
   };
 
@@ -127,36 +130,30 @@ export default function AdminLayout() {
       setShowAddBranch(false);
       setNewBranchName('');
       setIsBranchDropdownOpen(false);
-    } catch (err) {
-      console.error(err);
-      addToast('error', 'Failed to create branch');
+    } catch (err: unknown) {
+      addToast('error', getErrorMessage(err, 'Failed to create branch'));
     }
   };
 
-  const handleDeleteBranch = async (branchId: string, branchName: string) => {
-    if (availableBranches.length <= 1) {
-      addToast('error', 'At least one branch is required.');
-      return;
-    }
-
-    const confirmed = window.confirm(
-      `Delete branch "${branchName}"? This cannot be undone.`
-    );
-    if (!confirmed) return;
-
+  const confirmDeleteBranch = async () => {
+    if (!branchToDelete) return;
+    setDeletingBranch(true);
     try {
-      await api.delete(`/branches/${branchId}`);
+      await api.delete(`/branches/${branchToDelete.id}`);
 
-      const nextBranches = availableBranches.filter((branch) => branch.id !== branchId);
+      const nextBranches = availableBranches.filter((branch) => branch.id !== branchToDelete.id);
       setAvailableBranches(nextBranches);
 
-      if (selectedBranchId === branchId) {
+      if (selectedBranchId === branchToDelete.id) {
         setSelectedBranchId(nextBranches[0]?.id ?? null);
       }
 
-      addToast('success', `Deleted branch: ${branchName}`);
-    } catch (err) {
+      addToast('success', `Deleted branch: ${branchToDelete.name}`);
+      setBranchToDelete(null);
+    } catch (err: unknown) {
       addToast('error', getErrorMessage(err, 'Failed to delete branch'));
+    } finally {
+      setDeletingBranch(false);
     }
   };
 
@@ -246,7 +243,7 @@ export default function AdminLayout() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleDeleteBranch(branch.id, branch.name);
+                          setBranchToDelete({ id: branch.id, name: branch.name });
                         }}
                         disabled={availableBranches.length <= 1}
                         aria-label={`Delete ${branch.name}`}
@@ -394,6 +391,16 @@ export default function AdminLayout() {
           </motion.div>
         </main>
       </div>
+
+      <ConfirmModal
+        isOpen={Boolean(branchToDelete)}
+        onClose={() => setBranchToDelete(null)}
+        onConfirm={confirmDeleteBranch}
+        loading={deletingBranch}
+        title="Delete branch"
+        message={`Delete branch "${branchToDelete?.name ?? ''}"? This cannot be undone.`}
+        confirmLabel="Delete branch"
+      />
 
       <Modal isOpen={showAddBranch} onClose={() => setShowAddBranch(false)} title="Add new branch">
         <form onSubmit={handleAddBranch} className="p-6">

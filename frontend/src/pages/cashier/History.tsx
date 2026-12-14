@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Badge } from '../../components/ui/Badge';
 import { PageLoader } from '../../components/ui/Spinner';
 import { formatCurrency, formatDateTime } from '../../lib/formatters';
-import { LayoutGrid, List, History as HistoryIcon } from 'lucide-react';
+import { getErrorMessage } from '../../lib/errors';
+import { useToastStore } from '../../store/useToastStore';
+import { LayoutGrid, List, History as HistoryIcon, RefreshCw } from 'lucide-react';
 import api from '../../lib/api';
 import type { Payment } from '../../types';
 
@@ -19,11 +21,28 @@ interface PaymentHistoryResponse {
 export default function CashierHistory() {
   const [data, setData] = useState<PaymentHistoryResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [viewMode, setViewMode] = useState<'table' | 'card'>('table');
+  const addToast = useToastStore((s) => s.addToast);
 
-  useEffect(() => {
-    api.get<PaymentHistoryResponse>('/payments/history').then(({ data }) => setData(data)).finally(() => setLoading(false));
-  }, []);
+  const loadHistory = useCallback(async () => {
+    // Defer state updates out of the effect body.
+    await Promise.resolve();
+    setLoading(true);
+    setError('');
+    try {
+      const { data } = await api.get<PaymentHistoryResponse>('/payments/history');
+      setData(data);
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, 'Failed to load payment history');
+      setError(msg);
+      addToast('error', msg);
+    } finally {
+      setLoading(false);
+    }
+  }, [addToast]);
+
+  useEffect(() => { void loadHistory(); }, [loadHistory]);
 
   if (loading) return <PageLoader />;
   const payments = data?.payments || [];
@@ -55,6 +74,15 @@ export default function CashierHistory() {
           ))}
         </div>
       </div>
+
+      {error && (
+        <div className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-danger/20 bg-danger-pale px-4 py-3 text-sm text-danger">
+          <span>{error}</span>
+          <button type="button" onClick={loadHistory} className="inline-flex items-center gap-1.5 rounded-lg border border-danger/30 px-3 py-1.5 text-xs font-medium hover:bg-danger/10">
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Retry
+          </button>
+        </div>
+      )}
 
       {viewMode === 'table' ? (
         <div className="bg-surface-2 border border-edge rounded-xl overflow-hidden shadow-soft">

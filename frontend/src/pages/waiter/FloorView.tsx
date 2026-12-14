@@ -102,7 +102,7 @@ export default function FloorView() {
                         {isOccupied ? 'Occupied' : `${table.seats} seats`}
                       </span>
                     </button>
-                    {isOccupied && (
+                    {isOccupied && table.activeOrderId && (
                       <button
                         onClick={(e) => {
                           e.stopPropagation();

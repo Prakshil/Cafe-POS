@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { PageLoader } from '../../components/ui/Spinner';
 import { useToastStore } from '../../store/useToastStore';
-import { Banknote, CreditCard, Smartphone, Save, Check } from 'lucide-react';
+import { Banknote, CreditCard, Smartphone, Save, Check, RefreshCw } from 'lucide-react';
 import api from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
 import type { PaymentConfig as PaymentConfigType } from '../../types';
@@ -45,11 +45,27 @@ export default function PaymentConfig() {
   const [config, setConfig] = useState<PaymentConfigType | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
   const addToast = useToastStore((s) => s.addToast);
 
-  useEffect(() => {
-    api.get('/payment-config').then(({ data }) => { setConfig(data); setLoading(false); }).catch(() => setLoading(false));
-  }, []);
+  const loadConfig = useCallback(async () => {
+    // Defer state updates out of the effect body.
+    await Promise.resolve();
+    setLoading(true);
+    setError('');
+    try {
+      const { data } = await api.get<PaymentConfigType>('/payment-config');
+      setConfig(data);
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err, 'Failed to load payment config');
+      setError(msg);
+      addToast('error', msg);
+    } finally {
+      setLoading(false);
+    }
+  }, [addToast]);
+
+  useEffect(() => { void loadConfig(); }, [loadConfig]);
 
   const handleSave = async () => {
     if (!config) return; setSaving(true);
@@ -62,7 +78,17 @@ export default function PaymentConfig() {
     } finally { setSaving(false); }
   };
 
-  if (loading || !config) return <PageLoader />;
+  if (loading && !config) return <PageLoader />;
+  if (!config) {
+    return (
+      <div className="rounded-xl border border-edge bg-surface-1 p-10 text-center shadow-soft">
+        <p className="text-sm text-ink-muted">{error || 'Payment configuration is unavailable.'}</p>
+        <button type="button" onClick={loadConfig} className="mt-4 inline-flex items-center gap-2 rounded-lg bg-brand px-4 py-2 text-sm font-medium text-brand-fg hover:opacity-90">
+          <RefreshCw className="h-4 w-4" aria-hidden="true" /> Retry
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -77,6 +103,15 @@ export default function PaymentConfig() {
           Save changes
         </Button>
       </div>
+
+      {error && (
+        <div className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-danger/20 bg-danger-pale px-4 py-3 text-sm text-danger">
+          <span>{error}</span>
+          <button type="button" onClick={loadConfig} className="inline-flex items-center gap-1.5 rounded-lg border border-danger/30 px-3 py-1.5 text-xs font-medium">
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Retry
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {methodConfig.map(({ key, icon, label, desc, chip, ring, toggle, text }) => {

@@ -5,6 +5,7 @@ import { Badge } from '../../components/ui/Badge';
 import { Modal } from '../../components/ui/Modal';
 import { Input } from '../../components/ui/Input';
 import { PageLoader } from '../../components/ui/Spinner';
+import { ConfirmModal } from '../../components/ui/ConfirmModal';
 import { useToastStore } from '../../store/useToastStore';
 import { UserPlus, Mail, Send, Trash2, Users as UsersIcon, RotateCcw } from 'lucide-react';
 import api from '../../lib/api';
@@ -33,13 +34,21 @@ export default function Staff() {
   const [inviteRole, setInviteRole] = useState('WAITER');
   const [inviteName, setInviteName] = useState('');
   const [inviteLoading, setInviteLoading] = useState(false);
+  type StaffAction = { type: 'disable' | 'role' | 'delete'; id: string; label: string; role?: string };
+  const [confirmAction, setConfirmAction] = useState<StaffAction | null>(null);
+  const [actionLoading, setActionLoading] = useState(false);
   const addToast = useToastStore((s) => s.addToast);
   const selectedBranchId = useBranchStore((s) => s.selectedBranchId);
 
   const fetchStaff = useCallback(async () => {
     if (!selectedBranchId) return;
-    try { const { data } = await api.get<User[]>(`/admin/staff?branchId=${selectedBranchId}`); setStaff(data); } catch { /* keep last */ } finally { setLoading(false); }
-  }, [selectedBranchId]);
+    try {
+      const { data } = await api.get<User[]>(`/admin/staff?branchId=${selectedBranchId}`);
+      setStaff(data);
+    } catch (err: unknown) {
+      addToast('error', getErrorMessage(err, 'Failed to load staff'));
+    } finally { setLoading(false); }
+  }, [selectedBranchId, addToast]);
   useEffect(() => { fetchStaff(); }, [fetchStaff]);
 
   const handleInvite = async () => {
@@ -54,21 +63,9 @@ export default function Staff() {
     finally { setInviteLoading(false); }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('Disable this user?')) return;
-    try { await api.delete(`/admin/staff/${id}`); addToast('success', 'User disabled'); fetchStaff(); }
-    catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed')); }
-  };
-
   const handleResend = async (id: string) => {
     try { await api.post(`/admin/staff/${id}/resend-invite`); addToast('success', 'Invite resent'); }
     catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed')); }
-  };
-
-  const handleRoleChange = async (id: string, newRole: string) => {
-    if (!confirm(`Change role to ${newRole}?`)) return;
-    try { await api.patch(`/admin/staff/${id}/role`, { role: newRole }); addToast('success', 'Role updated'); fetchStaff(); }
-    catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed to update role')); }
   };
 
   const handleEnable = async (id: string) => {
@@ -76,10 +73,27 @@ export default function Staff() {
     catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed to re-enable')); }
   };
 
-  const handleHardDelete = async (id: string) => {
-    if (!confirm('WARNING: Permanently delete this user? This cannot be undone.')) return;
-    try { await api.delete(`/admin/staff/${id}/permanent`); addToast('success', 'User permanently deleted'); fetchStaff(); }
-    catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed to delete')); }
+  const runConfirmedAction = async () => {
+    if (!confirmAction) return;
+    setActionLoading(true);
+    try {
+      if (confirmAction.type === 'disable') {
+        await api.delete(`/admin/staff/${confirmAction.id}`);
+        addToast('success', 'User disabled');
+      } else if (confirmAction.type === 'role') {
+        await api.patch(`/admin/staff/${confirmAction.id}/role`, { role: confirmAction.role });
+        addToast('success', 'Role updated');
+      } else {
+        await api.delete(`/admin/staff/${confirmAction.id}/permanent`);
+        addToast('success', 'User permanently deleted');
+      }
+      setConfirmAction(null);
+      fetchStaff();
+    } catch (err: unknown) {
+      addToast('error', getErrorMessage(err, 'Failed to update user'));
+    } finally {
+      setActionLoading(false);
+    }
   };
 
   if (loading) return <PageLoader />;
@@ -146,7 +160,10 @@ export default function Staff() {
                       <select
                         id={`role-${s.id}`}
                         value={s.role}
-                        onChange={(e) => handleRoleChange(s.id, e.target.value)}
+                        onChange={(e) => {
+                          const role = e.target.value;
+                          if (role !== s.role) setConfirmAction({ type: 'role', id: s.id, label: s.name || s.email, role });
+                        }}
                         className={`text-xs px-2.5 py-1.5 min-h-[34px] rounded-lg border border-edge bg-surface-2 font-medium focus:border-brand focus:ring-2 focus:ring-brand/25 outline-none cursor-pointer ${roleText[s.role] || 'text-ink-secondary'}`}
                       >
                         <option value="ADMIN">Admin</option>
@@ -170,7 +187,7 @@ export default function Staff() {
                         )}
                         {s.status !== 'DISABLED' && (
                           <button
-                            onClick={() => handleDelete(s.id)}
+                            onClick={() => setConfirmAction({ type: 'disable', id: s.id, label: s.name || s.email })}
                             aria-label={`Disable ${s.name || s.email}`}
                             title="Disable user"
                             className="grid place-items-center w-8 h-8 rounded-lg text-ink-muted hover:text-danger hover:bg-danger-pale transition-colors"
@@ -189,7 +206,7 @@ export default function Staff() {
                               Enable
                             </button>
                             <button
-                              onClick={() => handleHardDelete(s.id)}
+                              onClick={() => setConfirmAction({ type: 'delete', id: s.id, label: s.name || s.email })}
                               aria-label={`Permanently delete ${s.name || s.email}`}
                               title="Permanently delete"
                               className="grid place-items-center w-8 h-8 rounded-lg text-ink-muted hover:text-danger hover:bg-danger-pale transition-colors"
@@ -207,6 +224,20 @@ export default function Staff() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={Boolean(confirmAction)}
+        onClose={() => setConfirmAction(null)}
+        onConfirm={runConfirmedAction}
+        loading={actionLoading}
+        title={confirmAction?.type === 'delete' ? 'Permanently delete user?' : confirmAction?.type === 'role' ? 'Change role?' : 'Disable user?'}
+        message={confirmAction?.type === 'delete'
+          ? `Permanently delete ${confirmAction.label}? This cannot be undone.`
+          : confirmAction?.type === 'role'
+            ? `Change ${confirmAction.label}'s role to ${confirmAction.role}?`
+            : `Disable ${confirmAction?.label ?? 'this user'}? They will lose access until re-enabled.`}
+        confirmLabel={confirmAction?.type === 'delete' ? 'Delete permanently' : confirmAction?.type === 'role' ? 'Change role' : 'Disable'}
+      />
 
       {/* Invite modal */}
       <Modal isOpen={showInvite} onClose={() => setShowInvite(false)} title="Invite staff member">

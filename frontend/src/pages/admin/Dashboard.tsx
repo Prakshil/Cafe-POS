@@ -6,6 +6,8 @@ import { PageLoader } from '../../components/ui/Spinner';
 import { IndianRupee, ShoppingBag, UtensilsCrossed, Zap, TrendingUp, ReceiptText } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { formatCurrency, formatTime } from '../../lib/formatters';
+import { getErrorMessage } from '../../lib/errors';
+import { useToastStore } from '../../store/useToastStore';
 import api from '../../lib/api';
 import type { DashboardData } from '../../types';
 import { useBranchStore } from '../../store/useBranchStore';
@@ -30,26 +32,63 @@ const statusVariant = (status: string): 'success' | 'danger' | 'warning' | 'neut
 export default function Dashboard() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const selectedBranchId = useBranchStore((s) => s.selectedBranchId);
+  const addToast = useToastStore((s) => s.addToast);
 
   useEffect(() => {
     if (!selectedBranchId) return;
     let active = true;
-    api.get(`/reports/dashboard?branchId=${selectedBranchId}`).then(({ data }) => {
-      if (!active) return;
-      setData(data);
-      setLoading(false);
-    }).catch(() => {
-      if (active) setLoading(false);
-    });
+
+    const load = async () => {
+      // Defer state updates out of the effect body.
+      await Promise.resolve();
+      setLoadFailed(false);
+      setLoading(true);
+      try {
+        const { data } = await api.get<DashboardData>(`/reports/dashboard?branchId=${selectedBranchId}`);
+        if (active) setData(data);
+      } catch (err: unknown) {
+        if (!active) return;
+        setLoadFailed(true);
+        addToast('error', getErrorMessage(err, 'Failed to load dashboard data'));
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    void load();
     return () => {
       active = false;
     };
-  }, [selectedBranchId]);
+  }, [selectedBranchId, addToast]);
 
   if (!selectedBranchId) return null;
   if (loading) return <PageLoader />;
-  if (!data) return <p className="text-sm text-ink-muted">Failed to load dashboard.</p>;
+  if (!data || loadFailed) {
+    return (
+      <div className="rounded-xl border border-edge bg-surface-1 p-10 text-center shadow-soft">
+        <p className="text-sm text-ink-muted">Failed to load dashboard data.</p>
+        <button
+          type="button"
+          onClick={() => {
+            setLoading(true);
+            setLoadFailed(false);
+            api.get(`/reports/dashboard?branchId=${selectedBranchId}`)
+              .then(({ data }) => { setData(data); setLoading(false); })
+              .catch((err: unknown) => {
+                addToast('error', getErrorMessage(err, 'Failed to load dashboard data'));
+                setLoadFailed(true);
+                setLoading(false);
+              });
+          }}
+          className="mt-4 rounded-lg bg-brand px-4 py-2 text-sm font-medium text-brand-fg hover:opacity-90"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
 
   const statCards: StatCard[] = [
     {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
@@ -27,14 +27,24 @@ export default function CashierPending() {
   const [loading, setLoading] = useState(true);
   const [confirming, setConfirming] = useState(false);
   const [activeBillOrder, setActiveBillOrder] = useState<Order | null>(null);
+  const loadErrorShown = useRef(false);
   const addToast = useToastStore((s) => s.addToast);
 
-  const fetchPayments = async () => {
-    try { const { data } = await api.get<Payment[]>('/payments/pending'); setPayments(data); } catch { /* keep last */ } finally { setLoading(false); }
-  };
+  const fetchPayments = useCallback(async () => {
+    try {
+      const { data } = await api.get<Payment[]>('/payments/pending');
+      setPayments(data);
+      loadErrorShown.current = false;
+    } catch (err: unknown) {
+      if (!loadErrorShown.current) {
+        loadErrorShown.current = true;
+        addToast('error', getErrorMessage(err, 'Failed to load pending payments'));
+      }
+    } finally { setLoading(false); }
+  }, [addToast]);
 
   useSSE({ onOrderStatusUpdated: fetchPayments, onPaymentConfirmed: fetchPayments });
-  useEffect(() => { fetchPayments(); }, []);
+  useEffect(() => { void fetchPayments(); }, [fetchPayments]);
 
   const handleConfirm = async () => {
     if (!selected) return; setConfirming(true);
