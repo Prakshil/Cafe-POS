@@ -12,7 +12,7 @@ import api from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
 import type { Category, Product } from '../../types';
 
-const emptyForm = { id: '', name: '', price: '', description: '', categoryId: '', taxPercent: '5' };
+const emptyForm = { id: '', name: '', price: '', description: '', categoryId: '', taxPercent: '5', imageUrl: '' };
 
 export default function Products() {
   const [categories, setCategories] = useState<Category[]>([]);
@@ -51,7 +51,9 @@ export default function Products() {
   const fetchProducts = useCallback(async () => {
     try {
       setIsFetching(true);
-      const pRes = await api.get<{ data: Product[]; pagination?: { totalPages?: number } }>('/products', { params: { page, limit: 15, categoryId: selectedCat || undefined, search: searchDebounce } });
+      const pRes = await api.get<{ data: Product[]; pagination?: { totalPages?: number } }>('/products', {
+        params: { page, limit: 15, categoryId: selectedCat || undefined, search: searchDebounce },
+      });
       setProducts(pRes.data.data);
       setTotalPages(pRes.data.pagination?.totalPages || 1);
     } catch (err) { console.error(err); } finally { setIsFetching(false); setLoading(false); }
@@ -80,6 +82,7 @@ export default function Products() {
         price: parseFloat(productForm.price),
         categoryId: productForm.categoryId || selectedCat,
         taxPercent: parseFloat(productForm.taxPercent),
+        imageUrl: productForm.imageUrl.trim() || null,
       };
       if (productForm.id) { await api.patch(`/products/${productForm.id}`, payload); addToast('success', 'Product updated'); }
       else { await api.post('/products', payload); addToast('success', 'Product created'); }
@@ -91,6 +94,7 @@ export default function Products() {
     setProductForm({
       id: p.id, name: p.name, price: p.price.toString(),
       description: p.description || '', categoryId: p.categoryId, taxPercent: p.taxPercent.toString(),
+      imageUrl: p.imageUrl || '',
     });
     setShowAddProduct(true);
   };
@@ -359,6 +363,13 @@ export default function Products() {
             </select>
           </div>
           <Input label="Description" placeholder="A delicious drink…" value={productForm.description} onChange={(e) => setProductForm(f => ({ ...f, description: e.target.value }))} />
+          <Input
+            label="Image URL (optional)"
+            placeholder="https://…"
+            value={productForm.imageUrl}
+            onChange={(e) => setProductForm(f => ({ ...f, imageUrl: e.target.value }))}
+          />
+          <p className="text-xs text-ink-muted -mt-2">Leave blank to use the automatic Pexels fallback on waiter and self-order menus.</p>
           <div className="flex gap-3 pt-2">
             <Button variant="ghost" onClick={() => setShowAddProduct(false)} className="flex-1 border border-edge">Cancel</Button>
             <Button onClick={handleSaveProduct} loading={formLoading} className="flex-1">{productForm.id ? 'Save changes' : 'Create product'}</Button>
