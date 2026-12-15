@@ -8,6 +8,7 @@ import { ConfirmModal } from '../../components/ui/ConfirmModal';
 import { useToastStore } from '../../store/useToastStore';
 import { Plus, Package as PackageIcon, Pencil, Trash2, Search, ChevronLeft, ChevronRight, UtensilsCrossed } from 'lucide-react';
 import { formatCurrency } from '../../lib/formatters';
+import { displayImageUrl } from '../../lib/images';
 import api from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
 import type { Category, Product } from '../../types';
@@ -58,7 +59,15 @@ export default function Products() {
     try {
       setIsFetching(true);
       const pRes = await api.get<{ data: Product[]; pagination?: { totalPages?: number } }>('/products', {
-        params: { page, limit: 15, categoryId: selectedCat || undefined, search: searchDebounce },
+        params: {
+          page,
+          limit: 15,
+          categoryId: selectedCat || undefined,
+          search: searchDebounce,
+          // Admin can use the automatic Unsplash fallback as a preview without
+          // persisting it as a stored image URL.
+          withFallbackImages: true,
+        },
       });
       setProducts(pRes.data.data);
       setTotalPages(pRes.data.pagination?.totalPages || 1);
@@ -111,7 +120,8 @@ export default function Products() {
     setProductForm({
       id: p.id, name: p.name, price: p.price.toString(),
       description: p.description || '', categoryId: p.categoryId, taxPercent: p.taxPercent.toString(),
-      imageUrl: p.imageUrl || '',
+      // Fallback images are display-only; never put them back into the form.
+      imageUrl: p.isFallbackImage ? '' : p.imageUrl || '',
     });
     setShowAddProduct(true);
   };
@@ -238,7 +248,7 @@ export default function Products() {
                   <div className="relative aspect-[16/9] overflow-hidden bg-surface-3 border-b border-edge">
                     {showImage ? (
                       <img
-                        src={product.imageUrl!}
+                        src={displayImageUrl(product.imageUrl)!}
                         alt={product.name}
                         loading="lazy"
                         className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"

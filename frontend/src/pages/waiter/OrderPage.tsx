@@ -6,6 +6,7 @@ import { PageLoader } from '../../components/ui/Spinner';
 import { useToastStore } from '../../store/useToastStore';
 import { Search, Plus, Minus, Send, ShoppingCart, X, UtensilsCrossed } from 'lucide-react';
 import { formatCurrency } from '../../lib/formatters';
+import { displayImageUrl } from '../../lib/images';
 import api from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
 import type { Category, OrderItemTopping, OrderItemVariant, Product } from '../../types';
@@ -297,7 +298,7 @@ export default function OrderPage() {
                     <div className="relative aspect-[16/10] overflow-hidden bg-surface-3 border-b border-edge">
                       {showImage ? (
                         <img
-                          src={product.imageUrl!}
+                          src={displayImageUrl(product.imageUrl)!}
                           alt={product.name}
                           className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                           loading="lazy"

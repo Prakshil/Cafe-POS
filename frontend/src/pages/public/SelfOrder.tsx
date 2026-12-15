@@ -8,6 +8,7 @@ import { PublicHeader } from '../../components/layout/PublicHeader';
 import api from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
 import { formatCurrency } from '../../lib/formatters';
+import { displayImageUrl } from '../../lib/images';
 import { useToastStore } from '../../store/useToastStore';
 import {
   UtensilsCrossed,
@@ -540,7 +541,7 @@ export default function SelfOrder() {
                       <div className="relative aspect-[4/3] overflow-hidden bg-surface-3">
                         {showImage ? (
                           <img
-                            src={p.imageUrl!}
+                            src={displayImageUrl(p.imageUrl)!}
                             alt={p.name}
                             loading="lazy"
                             className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"

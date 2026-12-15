@@ -62,6 +62,9 @@ export interface Product {
   price: number;
   description: string | null;
   imageUrl: string | null;
+  /** Set when the API returns a generated fallback image for display only. */
+  storedImageUrl?: string | null;
+  isFallbackImage?: boolean;
   isActive: boolean;
   taxPercent: number;
   categoryId: string;

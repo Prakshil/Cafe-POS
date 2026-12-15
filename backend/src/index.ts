@@ -20,6 +20,7 @@ import reportRoutes from './routes/reports.js';
 import eventRoutes from './routes/events.js';
 import branchRoutes from './routes/branches.js';
 import selfOrderRoutes from './routes/self-order.js';
+import productImageRoutes from './routes/product-images.js';
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -68,6 +69,7 @@ app.use('/api/reports', reportRoutes);
 app.use('/api/events', eventRoutes);
 app.use('/api/branches', branchRoutes);
 app.use('/api/self-order', selfOrderRoutes);
+app.use('/api/product-images', productImageRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

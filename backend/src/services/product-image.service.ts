@@ -123,17 +123,30 @@ type ProductWithImage = {
   imageUrl: string | null;
 };
 
-export async function withFallbackProductImages<T extends ProductWithImage>(products: T[]): Promise<T[]> {
+export type ProductWithFallbackImage<T extends ProductWithImage> = T & {
+  /** Original value before a fallback was applied, if any. */
+  storedImageUrl: string | null;
+  isFallbackImage: boolean;
+};
+
+export async function withFallbackProductImages<T extends ProductWithImage>(
+  products: T[],
+): Promise<Array<ProductWithFallbackImage<T>>> {
   cleanupProductImageCache();
 
   return Promise.all(
-    products.map(async (product) => {
-      if (product.imageUrl) return product;
+    products.map(async (product): Promise<ProductWithFallbackImage<T>> => {
+      const storedImageUrl = product.imageUrl;
+      if (storedImageUrl) {
+        return { ...product, storedImageUrl, isFallbackImage: false };
+      }
 
       const fallbackImage = await fetchUnsplashImage(product.name);
       return {
         ...product,
         imageUrl: fallbackImage,
+        storedImageUrl,
+        isFallbackImage: Boolean(fallbackImage),
       };
     }),
   );
