@@ -22,7 +22,12 @@ const sizeClasses = {
 export function Modal({ isOpen, onClose, title, children, size = 'md', accentColor }: ModalProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const previouslyFocused = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
   const titleId = useId();
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -36,7 +41,7 @@ export function Modal({ isOpen, onClose, title, children, size = 'md', accentCol
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== 'Tab' || !panelRef.current) return;
@@ -70,7 +75,7 @@ export function Modal({ isOpen, onClose, title, children, size = 'md', accentCol
       window.clearTimeout(focusTimer);
       previouslyFocused.current?.focus?.();
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   return (
     <AnimatePresence>

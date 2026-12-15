@@ -55,8 +55,17 @@ export default function Staff() {
     if (!inviteEmail) return;
     setInviteLoading(true);
     try {
-      await api.post('/admin/staff', { email: inviteEmail, role: inviteRole, name: inviteName, branchIds: selectedBranchId ? [selectedBranchId] : [] });
-      addToast('success', `Invite sent to ${inviteEmail}`);
+      const { data } = await api.post<{ emailSent?: boolean; message?: string }>('/admin/staff', {
+        email: inviteEmail,
+        role: inviteRole,
+        name: inviteName,
+        branchIds: selectedBranchId ? [selectedBranchId] : [],
+      });
+      if (data?.emailSent === false) {
+        addToast('warning', data.message || `Invite created for ${inviteEmail}, but email could not be sent.`);
+      } else {
+        addToast('success', data?.message || `Invite sent to ${inviteEmail}`);
+      }
       setShowInvite(false); setInviteEmail(''); setInviteName('');
       fetchStaff();
     } catch (err: unknown) { addToast('error', getErrorMessage(err, 'Failed to invite')); }
