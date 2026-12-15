@@ -8,6 +8,42 @@ function getSmtpConfig() {
   return { host, port, user, pass };
 }
 
+function getFromAddress() {
+  return process.env.SMTP_FROM?.trim() || process.env.EMAIL_FROM?.trim() || 'Cafe POS <noreply@cafepos.local>';
+}
+
+function getResendFromAddress() {
+  return (
+    process.env.RESEND_FROM?.trim() ||
+    process.env.SMTP_FROM?.trim() ||
+    process.env.EMAIL_FROM?.trim() ||
+    'Cafe POS <onboarding@resend.dev>'
+  );
+}
+
+function getResendApiKey() {
+  return process.env.RESEND_API_KEY?.trim() || '';
+}
+
+function getSendTimeoutMs() {
+  const raw = Number(process.env.EMAIL_SEND_TIMEOUT_MS || 15000);
+  return Number.isFinite(raw) && raw > 0 ? raw : 15000;
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function createTransporter() {
   const { host, port, user, pass } = getSmtpConfig();
 
@@ -18,6 +54,9 @@ function createTransporter() {
       return nodemailer.createTransport({
         service: 'gmail',
         auth: { user, pass },
+        connectionTimeout: getSendTimeoutMs(),
+        greetingTimeout: getSendTimeoutMs(),
+        socketTimeout: getSendTimeoutMs(),
       });
     }
 
@@ -27,6 +66,9 @@ function createTransporter() {
       secure: port === 465, // true for 465 (SMTPS), false for 587 (STARTTLS)
       requireTLS: port === 587,
       auth: { user, pass },
+      connectionTimeout: getSendTimeoutMs(),
+      greetingTimeout: getSendTimeoutMs(),
+      socketTimeout: getSendTimeoutMs(),
     });
   }
   return null;
@@ -41,20 +83,51 @@ function getTransporter() {
   return transporter;
 }
 
+async function sendViaResend(options: { to: string; subject: string; html: string }): Promise<void> {
+  const apiKey = getResendApiKey();
+  const response = await withTimeout(
+    fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: getResendFromAddress(),
+        to: [options.to],
+        subject: options.subject,
+        html: options.html,
+      }),
+    }),
+    getSendTimeoutMs(),
+    'Resend email send',
+  );
+
+  if (!response.ok) {
+    const body = await response.text().catch(() => '');
+    throw new Error(`Resend email failed (${response.status}): ${body.slice(0, 300)}`);
+  }
+}
+
 export async function verifyMailer(): Promise<boolean> {
+  if (getResendApiKey()) {
+    console.log('EMAIL: Resend API configured');
+    return true;
+  }
+
   const mailer = getTransporter();
   if (!mailer) {
-    console.log('📧 SMTP not configured — emails will be logged to console');
+    console.log('EMAIL: no mail provider configured - emails will be logged to console');
     return false;
   }
 
   const { host, port } = getSmtpConfig();
   try {
-    await mailer.verify();
-    console.log(`📧 SMTP ready (${host}:${port})`);
+    await withTimeout(mailer.verify(), getSendTimeoutMs(), 'SMTP verification');
+    console.log(`EMAIL: SMTP ready (${host}:${port})`);
     return true;
   } catch (error) {
-    console.error(`⚠️ SMTP verification failed (${host}:${port}):`, error);
+    console.error(`EMAIL: SMTP verification failed (${host}:${port}):`, error);
     return false;
   }
 }
@@ -64,21 +137,31 @@ export async function sendMail(options: {
   subject: string;
   html: string;
 }): Promise<void> {
+  if (getResendApiKey()) {
+    await sendViaResend(options);
+    console.log(`EMAIL: sent via Resend to ${options.to}`);
+    return;
+  }
+
   const mailer = getTransporter();
   if (mailer) {
-    await mailer.sendMail({
-      from: process.env.SMTP_FROM || 'Café POS <noreply@cafepos.local>',
-      ...options,
-    });
-    console.log(`📧 Email sent to ${options.to}`);
+    await withTimeout(
+      mailer.sendMail({
+        from: getFromAddress(),
+        ...options,
+      }),
+      getSendTimeoutMs(),
+      'SMTP email send',
+    );
+    console.log(`EMAIL: sent via SMTP to ${options.to}`);
   } else {
     // Extract link for clearer dev fallback display
     const linkMatch = options.html.match(/href="([^"]+)"/);
     const inviteUrl = linkMatch ? linkMatch[1] : 'No link found';
 
-    // Dev fallback — log to console
+    // Dev fallback - log to console
     console.log('\n' + '='.repeat(60));
-    console.log('📧 EMAIL (dev mode — no SMTP configured)');
+    console.log('EMAIL (dev mode - no mail provider configured)');
     console.log(`   To: ${options.to}`);
     console.log(`   Subject: ${options.subject}`);
     console.log(`\n   >>> ACTION REQUIRED: Invite Link <<<`);
