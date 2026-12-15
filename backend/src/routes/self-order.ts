@@ -6,6 +6,7 @@ import { withFallbackProductImages } from '../services/product-image.service.js'
 import { withUniqueOrderNumber } from '../lib/order-number.js';
 import { priceOrderItems, totalFromItems } from '../lib/pricing.js';
 import { withSerializableRetry } from '../lib/transaction.js';
+import { withRetry } from '../lib/retry.js';
 import { demoPaymentsEnabled } from '../services/payment.service.js';
 import { getPaymentConfig } from '../services/payment-config.service.js';
 import { rateLimit } from '../middleware/rateLimit.js';
@@ -199,93 +200,100 @@ router.get(
   asyncHandler(async (req: Request, res: Response) => {
     const tableId = typeof req.query.tableId === 'string' ? req.query.tableId : undefined;
 
-    let session: Awaited<ReturnType<typeof resolveTableSession>>['session'];
-    let requestedTable: (Awaited<ReturnType<typeof resolveTableSession>>['table'] & {
-      occupied: boolean;
-    }) | null = null;
+    const payload = await withRetry(
+      async () => {
+        let session: Awaited<ReturnType<typeof resolveTableSession>>['session'];
+        let requestedTable: (Awaited<ReturnType<typeof resolveTableSession>>['table'] & {
+          occupied: boolean;
+        }) | null = null;
 
-    if (tableId) {
-      const resolved = await resolveTableSession(tableId);
-      session = resolved.session;
+        if (tableId) {
+          const resolved = await resolveTableSession(tableId);
+          session = resolved.session;
 
-      const occupied = await prisma.order.count({
-        where: { tableId: resolved.table.id, status: { in: ACTIVE_ORDER_STATUSES } },
-      });
-      requestedTable = { ...resolved.table, occupied: occupied > 0 };
-    } else {
-      const firstSession = await prisma.posSession.findFirst({
-        where: { isActive: true },
-        orderBy: { openedAt: 'desc' },
-        select: { id: true, openedAt: true, isActive: true, branchId: true, openedById: true },
-      });
-      if (!firstSession) {
-        throw conflict('No active POS session', 'SESSION_EXPIRED');
-      }
-      session = firstSession;
-    }
-
-    const [categories, products, paymentConfig, tables] = await Promise.all([
-      prisma.category.findMany({ orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] }),
-      prisma.product.findMany({
-        where: { isActive: true },
-        orderBy: { name: 'asc' },
-        select: {
-          id: true,
-          name: true,
-          price: true,
-          description: true,
-          imageUrl: true,
-          categoryId: true,
-        },
-      }),
-      getPaymentConfig(),
-      prisma.table.findMany({
-        where: { isActive: true, floor: { branchId: session.branchId } },
-        include: {
-          floor: { select: { id: true, name: true } },
-          orders: {
-            where: { status: { in: ACTIVE_ORDER_STATUSES } },
-            select: { id: true },
-          },
-        },
-        orderBy: [{ floorId: 'asc' }, { number: 'asc' }],
-      }),
-    ]);
-
-    const availableTables = tables
-      .filter((t) => t.orders.length === 0)
-      .map((t) => ({
-        id: t.id,
-        number: t.number,
-        seats: t.seats,
-        floorName: t.floor.name,
-      }));
-
-    const enrichedProducts = await withFallbackProductImages(products);
-
-    res.json({
-      session: { id: session.id, openedAt: session.openedAt, branchId: session.branchId },
-      categories,
-      products: enrichedProducts,
-      paymentConfig: paymentConfig || {
-        cashEnabled: true,
-        cardEnabled: true,
-        upiEnabled: false,
-        upiId: null,
-        upiName: null,
-      },
-      demoPaymentsEnabled: demoPaymentsEnabled(),
-      requestedTable: requestedTable
-        ? {
-            id: requestedTable.id,
-            number: requestedTable.number,
-            seats: requestedTable.seats,
-            floorName: requestedTable.floor.name,
-            occupied: requestedTable.occupied,
+          const occupied = await prisma.order.count({
+            where: { tableId: resolved.table.id, status: { in: ACTIVE_ORDER_STATUSES } },
+          });
+          requestedTable = { ...resolved.table, occupied: occupied > 0 };
+        } else {
+          const firstSession = await prisma.posSession.findFirst({
+            where: { isActive: true },
+            orderBy: { openedAt: 'desc' },
+            select: { id: true, openedAt: true, isActive: true, branchId: true, openedById: true },
+          });
+          if (!firstSession) {
+            throw conflict('No active POS session', 'SESSION_EXPIRED');
           }
-        : null,
-      availableTables,
-    });
+          session = firstSession;
+        }
+
+        const [categories, products, paymentConfig, tables] = await Promise.all([
+          prisma.category.findMany({ orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] }),
+          prisma.product.findMany({
+            where: { isActive: true },
+            orderBy: { name: 'asc' },
+            select: {
+              id: true,
+              name: true,
+              price: true,
+              description: true,
+              imageUrl: true,
+              categoryId: true,
+            },
+          }),
+          getPaymentConfig(),
+          prisma.table.findMany({
+            where: { isActive: true, floor: { branchId: session.branchId } },
+            include: {
+              floor: { select: { id: true, name: true } },
+              orders: {
+                where: { status: { in: ACTIVE_ORDER_STATUSES } },
+                select: { id: true },
+              },
+            },
+            orderBy: [{ floorId: 'asc' }, { number: 'asc' }],
+          }),
+        ]);
+
+        const availableTables = tables
+          .filter((t) => t.orders.length === 0)
+          .map((t) => ({
+            id: t.id,
+            number: t.number,
+            seats: t.seats,
+            floorName: t.floor.name,
+          }));
+
+        const enrichedProducts = await withFallbackProductImages(products);
+
+        return {
+          session: { id: session.id, openedAt: session.openedAt, branchId: session.branchId },
+          categories,
+          products: enrichedProducts,
+          paymentConfig: paymentConfig || {
+            cashEnabled: true,
+            cardEnabled: true,
+            upiEnabled: false,
+            upiId: null,
+            upiName: null,
+          },
+          demoPaymentsEnabled: demoPaymentsEnabled(),
+          requestedTable: requestedTable
+            ? {
+                id: requestedTable.id,
+                number: requestedTable.number,
+                seats: requestedTable.seats,
+                floorName: requestedTable.floor.name,
+                occupied: requestedTable.occupied,
+              }
+            : null,
+          availableTables,
+        };
+      },
+      { attempts: 3, delayMs: 150 },
+    );
+
+    res.json(payload);
   }),
 );
 
