@@ -198,6 +198,7 @@ export default function AdminLayout() {
         <AnimatePresence>
           {isBranchDropdownOpen && (
             <motion.div
+              key="branch-dropdown"
               initial={{ opacity: 0, y: -6 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
@@ -330,7 +331,7 @@ export default function AdminLayout() {
       {/* Mobile drawer */}
       <AnimatePresence>
         {mobileNavOpen && (
-          <div className="fixed inset-0 z-50 lg:hidden">
+          <div key="mobile-drawer" className="fixed inset-0 z-50 lg:hidden">
             <motion.div
               initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
               className="absolute inset-0 bg-black/70"

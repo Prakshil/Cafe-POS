@@ -53,6 +53,7 @@ export default function SessionGate({ hasSession, onSessionOpened }: SessionGate
       <AnimatePresence>
         {sessionClosing && (
           <motion.div
+            key="session-closing"
             initial={{ opacity: 0, y: -60 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -60 }}
@@ -69,6 +70,7 @@ export default function SessionGate({ hasSession, onSessionOpened }: SessionGate
       <AnimatePresence>
         {!hasSession && (
           <motion.div
+            key="session-gate"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
