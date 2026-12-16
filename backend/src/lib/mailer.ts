@@ -29,6 +29,32 @@ function getBrevoApiKey() {
   return process.env.BREVO_API_KEY?.trim() || '';
 }
 
+function getBrevoSmtpUser() {
+  return (
+    process.env.BREVO_SMTP_USER?.trim() ||
+    process.env.SMTP_USER?.trim() ||
+    parseFromAddress(getFromAddress()).email
+  );
+}
+
+function isBrevoSmtpKey(key: string) {
+  return key.startsWith('xsmtpsib-');
+}
+
+function createBrevoSmtpTransport() {
+  const key = getBrevoApiKey();
+  return nodemailer.createTransport({
+    host: process.env.BREVO_SMTP_HOST?.trim() || 'smtp-relay.brevo.com',
+    port: Number(process.env.BREVO_SMTP_PORT || 587),
+    secure: Number(process.env.BREVO_SMTP_PORT || 587) === 465,
+    requireTLS: Number(process.env.BREVO_SMTP_PORT || 587) === 587,
+    auth: { user: getBrevoSmtpUser(), pass: key },
+    connectionTimeout: getSendTimeoutMs(),
+    greetingTimeout: getSendTimeoutMs(),
+    socketTimeout: getSendTimeoutMs(),
+  });
+}
+
 function parseFromAddress(value: string): { email: string; name?: string } {
   const match = value.match(/^(.*)<([^>]+)>\s*$/);
   if (match) {
@@ -125,6 +151,19 @@ async function sendViaResend(options: { to: string; subject: string; html: strin
 
 async function sendViaBrevo(options: { to: string; subject: string; html: string }): Promise<void> {
   const apiKey = getBrevoApiKey();
+
+  // Brevo "SMTP key" (xsmtpsib-...) is not valid for the v3 API key header.
+  // Use Brevo SMTP relay automatically when that key type is provided.
+  if (isBrevoSmtpKey(apiKey)) {
+    const transport = createBrevoSmtpTransport();
+    await withTimeout(
+      transport.sendMail({ from: getFromAddress(), ...options }),
+      getSendTimeoutMs(),
+      'Brevo SMTP email send',
+    );
+    return;
+  }
+
   const from = parseFromAddress(getFromAddress());
   const response = await withTimeout(
     fetch('https://api.brevo.com/v3/smtp/email', {
@@ -153,6 +192,17 @@ async function sendViaBrevo(options: { to: string; subject: string; html: string
 
 export async function verifyMailer(): Promise<boolean> {
   if (getBrevoApiKey()) {
+    const key = getBrevoApiKey();
+    if (isBrevoSmtpKey(key)) {
+      try {
+        await withTimeout(createBrevoSmtpTransport().verify(), getSendTimeoutMs(), 'Brevo SMTP verification');
+        console.log('EMAIL: Brevo SMTP configured');
+        return true;
+      } catch (error) {
+        console.error('EMAIL: Brevo SMTP verification failed:', error);
+        return false;
+      }
+    }
     console.log('EMAIL: Brevo API configured');
     return true;
   }
