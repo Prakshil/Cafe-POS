@@ -124,14 +124,22 @@ router.post(
     // The account already exists, so a mail failure must not fail the invite.
     // The admin can resend from the staff list once SMTP recovers.
     let emailSent = true;
+    let emailError: string | null = null;
     try {
       await sendInviteEmail(input.email, input.role, token);
     } catch (error) {
       emailSent = false;
+      emailError = error instanceof Error ? error.message : 'Unknown email error';
       console.error('Invite email failed:', error);
     }
 
-    res.status(201).json({ ...user, emailSent });
+    res.status(201).json({
+      ...user,
+      emailSent,
+      message: emailSent
+        ? 'Invite email sent.'
+        : `Invite created, but email could not be sent: ${emailError ?? 'Unknown email error'}`,
+    });
   }),
 );
 
@@ -194,10 +202,11 @@ router.post(
     try {
       await sendInviteEmail(user.email, user.role, token);
     } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Unknown email error';
       console.error('Resend invite email failed:', error);
       throw new AppError(
         502,
-        'Invite link was refreshed, but the email could not be sent. Please try again.',
+        `Invite link was refreshed, but the email could not be sent: ${reason}`,
         'EMAIL_SEND_FAILED',
         { expose: true, cause: error },
       );
