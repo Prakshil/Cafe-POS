@@ -25,6 +25,20 @@ function getResendApiKey() {
   return process.env.RESEND_API_KEY?.trim() || '';
 }
 
+function getBrevoApiKey() {
+  return process.env.BREVO_API_KEY?.trim() || '';
+}
+
+function parseFromAddress(value: string): { email: string; name?: string } {
+  const match = value.match(/^(.*)<([^>]+)>\s*$/);
+  if (match) {
+    const name = match[1].trim().replace(/^"|"$/g, '');
+    const email = match[2].trim();
+    return name ? { email, name } : { email };
+  }
+  return { email: value.trim() };
+}
+
 function getSendTimeoutMs() {
   const raw = Number(process.env.EMAIL_SEND_TIMEOUT_MS || 15000);
   return Number.isFinite(raw) && raw > 0 ? raw : 15000;
@@ -109,7 +123,40 @@ async function sendViaResend(options: { to: string; subject: string; html: strin
   }
 }
 
+async function sendViaBrevo(options: { to: string; subject: string; html: string }): Promise<void> {
+  const apiKey = getBrevoApiKey();
+  const from = parseFromAddress(getFromAddress());
+  const response = await withTimeout(
+    fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': apiKey,
+        'Content-Type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({
+        sender: from,
+        to: [{ email: options.to }],
+        subject: options.subject,
+        htmlContent: options.html,
+      }),
+    }),
+    getSendTimeoutMs(),
+    'Brevo email send',
+  );
+
+  if (!response.ok) {
+    const body = await response.text().catch(() => '');
+    throw new Error(`Brevo email failed (${response.status}): ${body.slice(0, 300)}`);
+  }
+}
+
 export async function verifyMailer(): Promise<boolean> {
+  if (getBrevoApiKey()) {
+    console.log('EMAIL: Brevo API configured');
+    return true;
+  }
+
   if (getResendApiKey()) {
     console.log('EMAIL: Resend API configured');
     return true;
@@ -137,6 +184,12 @@ export async function sendMail(options: {
   subject: string;
   html: string;
 }): Promise<void> {
+  if (getBrevoApiKey()) {
+    await sendViaBrevo(options);
+    console.log(`EMAIL: sent via Brevo to ${options.to}`);
+    return;
+  }
+
   if (getResendApiKey()) {
     await sendViaResend(options);
     console.log(`EMAIL: sent via Resend to ${options.to}`);
